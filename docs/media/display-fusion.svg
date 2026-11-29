@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="484" viewBox="0 0 960 484" role="img" aria-labelledby="title description">
+  <title id="title">MonitorFusion 显示器合并示意图</title>
+  <desc id="description">两个上下对齐的副屏共享一条完整等长的边。它们形成逻辑合并组，主屏在组外，仍然独立。</desc>
+  <defs>
+    <marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+      <path d="M0 0 L8 4 L0 8 Z" fill="#476182"/>
+    </marker>
+  </defs>
+  <rect width="960" height="484" rx="24" fill="#f2f5fb"/>
+  <g font-family="Segoe UI, Microsoft YaHei, Noto Sans CJK SC, sans-serif" fill="#172536">
+    <text x="36" y="54" font-size="29" font-weight="700">显示器合并</text>
+    <text x="36" y="83" font-size="15" fill="#465d78">完整、等长、对齐的共边可以组成一个矩形工作区。</text>
+    <rect x="36" y="112" width="393" height="305" rx="15" fill="#fff" stroke="#d9e2ef"/>
+    <rect x="531" y="112" width="393" height="305" rx="15" fill="#fff" stroke="#d9e2ef"/>
+    <text x="58" y="148" font-size="18" font-weight="700">选择两个副屏</text>
+    <text x="553" y="148" font-size="18" font-weight="700">形成逻辑合并组</text>
+    <rect x="59" y="194" width="183" height="113" rx="8" fill="#eef2f8" stroke="#bbc9db"/>
+    <rect x="554" y="194" width="183" height="113" rx="8" fill="#eef2f8" stroke="#bbc9db"/>
+    <g text-anchor="middle" font-size="16" fill="#465d78">
+      <text x="150" y="257">主屏</text>
+      <text x="645" y="257">主屏</text>
+    </g>
+    <rect x="251" y="194" width="154" height="84" rx="6" fill="#e3efff" stroke="#1762ab" stroke-width="2"/>
+    <rect x="251" y="278" width="154" height="84" rx="6" fill="#e3efff" stroke="#1762ab" stroke-width="2"/>
+    <line x1="252" y1="278" x2="404" y2="278" stroke="#147850" stroke-width="4"/>
+    <g text-anchor="middle" font-size="16" fill="#174e86">
+      <text x="328" y="242">副屏 A</text>
+      <text x="328" y="324">副屏 B</text>
+    </g>
+    <line x1="447" y1="272" x2="511" y2="272" stroke="#476182" stroke-width="2" marker-end="url(#arrow)"/>
+    <rect x="746" y="194" width="154" height="168" rx="8" fill="#d9eaff" stroke="#1762ab" stroke-width="2"/>
+    <rect x="758" y="205" width="130" height="146" rx="5" fill="#c0dcff" stroke="#5589c7" stroke-dasharray="4 3"/>
+    <text x="823" y="273" text-anchor="middle" font-size="16" font-weight="700" fill="#174e86">逻辑合并组</text>
+    <text x="823" y="298" text-anchor="middle" font-size="13" fill="#355c88">普通窗口可跨屏</text>
+    <text x="58" y="392" font-size="14" fill="#147850">绿色线标示完整共边</text>
+    <text x="553" y="392" font-size="14" fill="#465d78">Windows 仍保持扩展桌面</text>
+    <text x="36" y="453" font-size="14" fill="#465d78">合并判定使用屏幕的物理像素边界。任务栏等保留区域由工作区规则单独判断。</text>
+  </g>
+</svg>

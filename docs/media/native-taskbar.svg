@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="390" viewBox="0 0 960 390" role="img" aria-labelledby="title description">
+  <title id="title">原生副任务栏与单屏最大化</title>
+  <desc id="description">左侧可见的原生任务栏受到保护。右侧是 MonitorFusion 隐藏且验证后的任务栏条带，单屏最大化能填满原来留白的区域。</desc>
+  <rect width="960" height="390" rx="24" fill="#f2f5fb"/>
+  <g font-family="Segoe UI, Microsoft YaHei, Noto Sans CJK SC, sans-serif" fill="#172536">
+    <text x="36" y="54" font-size="29" font-weight="700">原生任务栏与窗口工作区</text>
+    <text x="36" y="83" font-size="15" fill="#465d78">示意单屏最大化。只有能确认属于已隐藏任务栏的条带才会被纳入。</text>
+    <rect x="36" y="113" width="432" height="230" rx="15" fill="#fff" stroke="#d9e2ef"/>
+    <rect x="492" y="113" width="432" height="230" rx="15" fill="#fff" stroke="#d9e2ef"/>
+    <text x="58" y="149" font-size="17" font-weight="700">原生任务栏可见</text>
+    <text x="514" y="149" font-size="17" font-weight="700">原生任务栏隐藏且区域已验证</text>
+    <rect x="58" y="174" width="388" height="125" rx="6" fill="#edf4fe" stroke="#1762ab" stroke-width="2"/>
+    <rect x="514" y="174" width="388" height="125" rx="6" fill="#edf4fe" stroke="#1762ab" stroke-width="2"/>
+    <rect x="59" y="270" width="386" height="28" rx="4" fill="#435974"/>
+    <rect x="515" y="270" width="386" height="28" rx="4" fill="#c7dfff"/>
+    <line x1="516" y1="270" x2="900" y2="270" stroke="#5589c7" stroke-dasharray="5 4"/>
+    <g text-anchor="middle" font-size="16" fill="#174e86">
+      <text x="252" y="230">窗口填满可用工作区</text>
+      <text x="708" y="230">窗口填满当前单屏</text>
+      <text x="252" y="289" fill="#fff" font-size="12">Windows 原生任务栏</text>
+      <text x="708" y="289" font-size="12">原任务栏条带</text>
+    </g>
+    <text x="58" y="325" font-size="14" fill="#465d78">窗口底边停在任务栏上方</text>
+    <text x="514" y="325" font-size="14" fill="#465d78">最大化延伸到屏幕底边</text>
+    <text x="36" y="372" font-size="14" fill="#465d78">主屏原生任务栏继续由 Windows 管理。</text>
+  </g>
+</svg>
