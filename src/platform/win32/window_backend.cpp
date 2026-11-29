@@ -55,17 +55,20 @@ std::optional<WindowView> WindowBackend::inspect(WindowId id) {
     if (!GetWindowRect(window, &screen)) return {};
     const bool zoomed = IsZoomed(window) != FALSE;
     const bool minimized = IsIconic(window) != FALSE;
-    return WindowView{tag, !zoomed && !minimized && saved_.contains(id) ?
-        visibleRect(window, rect(screen)) : rect(screen), zoomed, minimized};
+    const bool borderless = !zoomed && (GetWindowLongPtrW(window, GWL_STYLE) & WS_CAPTION) != WS_CAPTION;
+    return WindowView{tag, !zoomed && !minimized && (borderless || saved_.contains(id)) ?
+        visibleRect(window, rect(screen)) : rect(screen), zoomed, minimized, borderless};
 }
 
-bool WindowBackend::eligible(HWND window, bool managedSingle) {
+bool WindowBackend::eligible(HWND window, WindowScope scope, bool managed) {
     const auto style = GetWindowLongPtrW(window, GWL_STYLE);
     const auto extended = GetWindowLongPtrW(window, GWL_EXSTYLE);
     constexpr auto required = WS_THICKFRAME | WS_MAXIMIZEBOX;
-    if ((style & required) != required || (style & WS_CHILD) ||
-        (extended & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) || GetWindow(window, GW_OWNER))
-        return false;
+    const bool fullscreen = scope == WindowScope::Fullscreen;
+    if ((style & WS_CHILD) || (extended & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE))) return false;
+    if (!fullscreen && (style & required) != required) return false;
+    if (const auto owner = GetWindow(window, GW_OWNER); owner &&
+        (!fullscreen || (identity(owner) >> 32) != (identity(window) >> 32))) return false;
     DWORD cloaked{};
     if (SUCCEEDED(DwmGetWindowAttribute(window, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked)
         return false;
@@ -74,7 +77,7 @@ bool WindowBackend::eligible(HWND window, bool managedSingle) {
     constexpr const wchar_t* excluded[] = {L"#32770", L"Shell_TrayWnd", L"Shell_SecondaryTrayWnd",
         L"Progman", L"WorkerW", L"Windows.UI.Core.CoreWindow", L"tooltips_class32", L"IME"};
     for (const auto* entry : excluded) if (wcscmp(name, entry) == 0) return false;
-    if (!managedSingle && !IsZoomed(window)) {
+    if (!fullscreen && !managed && !IsZoomed(window)) {
         RECT screen{};
         MONITORINFO monitor{};
         monitor.cbSize = sizeof(monitor);
@@ -106,14 +109,28 @@ bool WindowBackend::eligible(HWND window, bool managedSingle) {
 std::optional<WindowTarget> WindowBackend::target(WindowId id) {
     const auto window = handle(id);
     // 已由本程序扩大的单屏窗口不应被当成独占全屏窗口。
-    if (!resolve || !eligible(window, saved_.contains(id))) return {};
+    if (!resolve || !eligible(window, WindowScope::CrossScreen, saved_.contains(id))) return {};
     return resolve(MonitorFromWindow(window, MONITOR_DEFAULTTONULL));
 }
 
 std::optional<WindowTarget> WindowBackend::singleScreenTarget(WindowId id) {
     const auto window = handle(id);
-    if (!resolveSingleScreen || !IsZoomed(window) || !eligible(window)) return {};
+    if (!resolveSingleScreen || !IsZoomed(window) || !eligible(window, WindowScope::SingleScreen)) return {};
     return resolveSingleScreen(MonitorFromWindow(window, MONITOR_DEFAULTTONULL));
+}
+
+std::optional<WindowTarget> WindowBackend::fullscreenTarget(WindowId id, const WindowView& view) {
+    const auto window = handle(id);
+    if (!resolve || window != GetForegroundWindow()) return {};
+    const auto monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONULL);
+    auto target = resolve(monitor);
+    if (!target || !target->verticallyStacked) return {};
+    MONITORINFO info{};
+    info.cbSize = sizeof(info);
+    if (!GetMonitorInfoW(monitor, &info) || view.visible != rect(info.rcMonitor) ||
+        !eligible(window, WindowScope::Fullscreen)) return {};
+    target->scope = WindowScope::Fullscreen;
+    return target;
 }
 
 bool WindowBackend::check(BOOL result) {
@@ -199,7 +216,7 @@ bool WinEvents::start(HWND receiver) {
     if (eventReceiver) return false;
     eventReceiver = receiver;
     constexpr DWORD events[] = {EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_STATECHANGE,
-        EVENT_OBJECT_DESTROY, EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MOVESIZESTART,
+        EVENT_OBJECT_SHOW, EVENT_OBJECT_HIDE, EVENT_OBJECT_DESTROY, EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MOVESIZESTART,
         EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND};
     for (const auto event : events) {
         auto hook = SetWinEventHook(event, event, nullptr, winEvent, 0, 0,

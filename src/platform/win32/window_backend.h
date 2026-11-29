@@ -21,6 +21,7 @@ public:
     std::optional<WindowView> inspect(WindowId id) override;
     std::optional<WindowTarget> target(WindowId id) override;
     std::optional<WindowTarget> singleScreenTarget(WindowId id) override;
+    std::optional<WindowTarget> fullscreenTarget(WindowId id, const WindowView& view) override;
     bool capture(WindowId id) override;
     bool unmaximize(WindowId id) override;
     bool resize(WindowId id, Rect work) override;
@@ -40,7 +41,7 @@ private:
     };
     std::unordered_map<WindowId, Saved> saved_;
     DWORD error_{};
-    bool eligible(HWND window, bool managedSingle = false);
+    bool eligible(HWND window, WindowScope scope, bool managed = false);
     bool check(BOOL result);
 };
 

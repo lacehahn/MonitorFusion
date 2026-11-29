@@ -16,12 +16,14 @@ struct WindowView {
     Rect visible;
     bool zoomed{};
     bool minimized{};
+    bool borderless{};
 };
-enum class WindowScope { CrossScreen, SingleScreen };
+enum class WindowScope { CrossScreen, SingleScreen, Fullscreen };
 struct WindowTarget {
     Rect work;
     std::uint64_t generation{};
     WindowScope scope{WindowScope::CrossScreen};
+    bool verticallyStacked{};
 };
 enum class WindowEvent { Changed, Destroyed, MoveStart, MoveEnd, Foreground };
 
@@ -31,6 +33,7 @@ public:
     virtual std::optional<WindowView> inspect(WindowId id) = 0;
     virtual std::optional<WindowTarget> target(WindowId id) = 0;
     virtual std::optional<WindowTarget> singleScreenTarget(WindowId) { return {}; }
+    virtual std::optional<WindowTarget> fullscreenTarget(WindowId, const WindowView&) { return {}; }
     virtual bool capture(WindowId id) = 0;
     virtual bool unmaximize(WindowId id) = 0;
     virtual bool resize(WindowId id, Rect work) = 0;
@@ -45,6 +48,7 @@ class WindowController {
 public:
     explicit WindowController(WindowPort& port) : port_(port) {}
     bool automatic{};
+    bool verticalFullscreen{};
     std::uint64_t generation{};
     void seed(WindowId id);
     void toggle(WindowId id, std::uint64_t now);
@@ -52,6 +56,7 @@ public:
     void restore(WindowId id, std::uint64_t now);
     void restoreAll(std::uint64_t now);
     void restoreCrossScreen(std::uint64_t now);
+    void restoreFullscreen(std::uint64_t now);
     void event(WindowId id, WindowEvent kind, std::uint64_t now);
     void tick(std::uint64_t now);
     [[nodiscard]] bool pending() const;
@@ -80,6 +85,7 @@ private:
     WindowPort& port_;
     std::unordered_map<WindowId, Operation> operations_;
     std::unordered_map<WindowId, std::uint64_t> handledZoom_;
+    std::unordered_map<WindowId, WindowView> handledFullscreen_;
     std::unordered_set<WindowId> moving_;
 };
 } // namespace fusion

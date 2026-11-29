@@ -1,5 +1,11 @@
 # 测试报告
 
+## 竖向跨屏全屏
+
+Core、Windows Debug、Windows Release 执行 `cmake --build --clean-first --preset <配置>` 和 `ctest --preset <配置> --output-on-failure`，分别通过 2/2、3/3、3/3。回归覆盖开关默认关闭和持久化、目标必须是竖向合并组、独立于自动最大化、应用退出全屏时让出控制、关闭开关还原以及失败后的有界重试。
+
+在 Windows 11 x64 三屏环境，用独立的无边框 Win32 测试窗口验证跨进程定位。两台上下排列的 1920×1080 屏幕均为 125% DPI。开关关闭时窗口维持 1920×1080，开启时测得可见边界为 1920×2160，关闭后还原至原屏幕。此测试直接通过 Win32 后端使用双屏矩形。播放器内容布局、Telegram 实机和本功能与原生任务栏的联动尚未复测。
+
 ## 0.3.3 单屏最大化
 
 Core、Windows Debug、Windows Release 执行 `cmake --build --clean-first --preset <配置>` 和 `ctest --preset <配置> --output-on-failure`，分别通过 2/2、3/3、3/3。回归测试覆盖没有已验证条带、单屏填满、保留原始放置、暂停跨屏及自动跨屏优先。

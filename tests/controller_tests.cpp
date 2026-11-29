@@ -9,11 +9,13 @@ struct Fake : WindowPort {
     WindowView view{1, normal, true, false};
     WindowTarget area{work, 1};
     std::optional<WindowTarget> singleArea;
+    std::optional<WindowTarget> fullscreenArea;
     int captures{}, unmaxes{}, sizes{}, restores{}, forgotten{}, failures{};
     bool permitted{true}, completed{}, minimized{}, rollback{};
     std::optional<WindowView> inspect(WindowId) override { return view; }
     std::optional<WindowTarget> target(WindowId) override { return area; }
     std::optional<WindowTarget> singleScreenTarget(WindowId) override { return singleArea; }
+    std::optional<WindowTarget> fullscreenTarget(WindowId, const WindowView&) override { return fullscreenArea; }
     bool capture(WindowId) override { ++captures; return true; }
     bool unmaximize(WindowId) override { ++unmaxes; return true; }
     bool resize(WindowId, Rect) override { ++sizes; return permitted; }
@@ -119,4 +121,63 @@ int main() {
     automatic.generation = 1;
     automatic.event(1, WindowEvent::Changed, 0);
     expect(automatic.managesCrossScreen(1), "automatic cross-screen takes precedence");
+
+    Fake media;
+    const Rect nativeFullscreen{0, 0, 800, 600}, portraitGroup{0, -600, 800, 600};
+    media.view = {1, nativeFullscreen, false, false, true};
+    media.fullscreenArea = WindowTarget{portraitGroup, 1, WindowScope::Fullscreen, true};
+    WindowController fullscreen(media);
+    fullscreen.generation = 1;
+    const auto mediaChanged = [&](std::uint64_t now) { fullscreen.event(1, WindowEvent::Changed, now); };
+    mediaChanged(0);
+    expect(media.sizes == 0, "fullscreen expansion is opt-in");
+    fullscreen.verticalFullscreen = true;
+    media.fullscreenArea->verticallyStacked = false;
+    mediaChanged(10);
+    media.fullscreenArea->verticallyStacked = true;
+    media.fullscreenArea->work = {0, 0, 1600, 600};
+    mediaChanged(20);
+    expect(media.sizes == 0, "fullscreen requires a vertically stacked portrait work area");
+    media.fullscreenArea->work = portraitGroup;
+    mediaChanged(30);
+    expect(media.sizes == 1 && media.unmaxes == 0 && fullscreen.pending(),
+           "borderless fullscreen expands without native unmaximize");
+    media.view.visible = portraitGroup;
+    mediaChanged(40);
+    fullscreen.restoreCrossScreen(50);
+    expect(media.restores == 0 && fullscreen.manages(1) && !fullscreen.pending(),
+           "automatic maximize pause leaves verified fullscreen alone");
+    media.view.visible = nativeFullscreen;
+    mediaChanged(60);
+    mediaChanged(70);
+    expect(!fullscreen.manages(1) && media.sizes == 1 && media.restores == 0,
+           "returning to single-monitor fullscreen does not fight the app");
+    media.view.visible = normal;
+    media.view.borderless = false;
+    mediaChanged(80);
+    media.view = {1, nativeFullscreen, false, false, true};
+    mediaChanged(90);
+    media.view.visible = portraitGroup;
+    mediaChanged(100);
+    fullscreen.verticalFullscreen = false;
+    fullscreen.restoreFullscreen(110);
+    expect(media.restores == 1 && fullscreen.pending(), "disabling fullscreen restores original placement");
+    media.completed = true;
+    media.view.visible = nativeFullscreen;
+    mediaChanged(120);
+    expect(!fullscreen.manages(1), "fullscreen restoration is verified");
+
+    fullscreen.verticalFullscreen = true;
+    fullscreen.event(1, WindowEvent::Destroyed, 130);
+    media.view.identity = 2;
+    media.completed = false;
+    mediaChanged(140);
+    fullscreen.tick(500);
+    fullscreen.tick(1700);
+    expect(media.rollback && media.sizes == 4 && media.restores == 2,
+           "fullscreen resize refusal rolls back after one retry");
+    media.completed = true;
+    mediaChanged(1710);
+    mediaChanged(1720);
+    expect(!fullscreen.manages(1) && media.sizes == 4, "failed fullscreen is not retried on duplicate events");
 }

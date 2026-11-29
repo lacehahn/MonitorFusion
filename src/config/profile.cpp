@@ -64,6 +64,7 @@ ProfileLoad loadProfile(const std::filesystem::path& path) {
         profile.enabled = data.value("enabled", true);
         profile.automatic = data.value("automatic", false);
         profile.automaticMaximize = data.value("automaticMaximize", true);
+        profile.verticalFullscreen = data.value("verticalFullscreen", false);
         profile.hiddenNativeTaskbars = data.value("hiddenNativeTaskbars", std::vector<MonitorId>{});
         profile.fuseKey = data.value("fuseKey", static_cast<unsigned>('M'));
         profile.restoreKey = data.value("restoreKey", static_cast<unsigned>('R'));
@@ -97,6 +98,7 @@ bool saveProfile(const std::filesystem::path& path, const Profile& profile) {
         for (const auto& tree : profile.groups) groups.push_back(encode(tree));
         const json data{{"schemaVersion", 1}, {"enabled", profile.enabled}, {"automatic", profile.automatic},
             {"automaticMaximize", profile.automaticMaximize},
+            {"verticalFullscreen", profile.verticalFullscreen},
             {"hiddenNativeTaskbars", profile.hiddenNativeTaskbars},
             {"fuseKey", profile.fuseKey}, {"restoreKey", profile.restoreKey},
             {"deny", profile.deny}, {"allow", profile.allow}, {"groups", std::move(groups)}};

@@ -17,6 +17,7 @@ int main() {
         Profile input;
         input.automatic = true;
         input.automaticMaximize = false;
+        input.verticalFullscreen = true;
         input.hiddenNativeTaskbars = {"monitor-b"};
         input.deny = {"app.exe"};
         input.groups = {{"", {{"monitor-a"}, {"monitor-b"}}, false}};
@@ -24,13 +25,15 @@ int main() {
         const auto loaded = loadProfile(file);
         require(loaded.status == ProfileStatus::Ok && loaded.profile.automatic &&
                 !loaded.profile.automaticMaximize && !loaded.profile.allowsAutomaticMaximize() &&
+                loaded.profile.verticalFullscreen &&
                 loaded.profile.hiddenNativeTaskbars == input.hiddenNativeTaskbars &&
                 loaded.profile.deny == input.deny && !loaded.profile.groups.at(0).enabled &&
                 loaded.profile.groups.at(0).children.at(1).leaf == "monitor-b");
         std::ofstream(file) << R"({"schemaVersion":1,"secondaryTaskbars":true,"automatic":true})";
         const auto legacy = loadProfile(file);
         require(legacy.status == ProfileStatus::Ok && legacy.profile.hiddenNativeTaskbars.empty() &&
-                legacy.profile.automaticMaximize && legacy.profile.allowsAutomaticMaximize());
+                legacy.profile.automaticMaximize && legacy.profile.allowsAutomaticMaximize() &&
+                !legacy.profile.verticalFullscreen);
         Profile paused = legacy.profile;
         paused.automatic = false;
         require(!paused.allowsAutomaticMaximize() && paused.automaticMaximize);

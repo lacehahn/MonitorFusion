@@ -46,6 +46,7 @@ constexpr int kSelectDisplay = 1020;
 constexpr int kFuseRecent = 1021;
 constexpr int kRestoreRecent = 1022;
 constexpr int kAutomaticMaximize = 1023;
+constexpr int kVerticalFullscreen = 1024;
 constexpr UINT kFirstNativeMonitor = 3000;
 constexpr int kHotkeyFuse = 2001;
 constexpr int kHotkeyRestore = 2002;
@@ -148,8 +149,9 @@ void positionControls(AppState& state) {
     put(kNativeMenu, x, y + p(270), w, p(36));
     put(kAutomatic, x, y + p(322), w, p(36));
     put(kAutomaticMaximize, x, y + p(366), w, p(36));
-    put(kFuseRecent, x, y + p(416), (w - p(8)) / 2, p(34));
-    put(kRestoreRecent, x + (w + p(8)) / 2, y + p(416), (w - p(8)) / 2, p(34));
+    put(kVerticalFullscreen, x, y + p(410), w, p(36));
+    put(kFuseRecent, x, y + p(456), (w - p(8)) / 2, p(34));
+    put(kRestoreRecent, x + (w + p(8)) / 2, y + p(456), (w - p(8)) / 2, p(34));
     put(kStatus, p(38), std::max(0, static_cast<int>(client.bottom) - p(49)),
         std::max(0, static_cast<int>(client.right) - p(76)), p(32));
 }
@@ -259,6 +261,7 @@ void rebuildTargets(AppState& state) {
     state.controller.generation = model.generation;
     const bool usable = state.profile.enabled && state.topologyReady && !state.suspended && !state.exiting;
     state.controller.automatic = usable && state.eventsReady && state.profile.allowsAutomaticMaximize();
+    state.controller.verticalFullscreen = usable && state.eventsReady && state.profile.verticalFullscreen;
     APPBARDATA bar{};
     bar.cbSize = sizeof(bar);
     if (!state.topologyReady || state.suspended || state.exiting ||
@@ -278,11 +281,16 @@ void rebuildTargets(AppState& state) {
         const auto area = fusion::computeGroupWorkArea(group, model);
         if (!area.valid()) continue;
         group.workArea = area.area;
+        const bool verticallyStacked = std::any_of(group.members.begin(), group.members.end(), [&](const auto& id) {
+            const auto* monitor = model.monitor(id);
+            return monitor && monitor->bounds.height() < group.bounds.height();
+        });
         for (const auto& id : group.members) {
             const auto* monitor = model.monitor(id);
             if (monitor && monitor->stableIdentity) {
                 const auto handle = MonitorFromPoint({monitor->bounds.left, monitor->bounds.top}, MONITOR_DEFAULTTONULL);
-                if (handle) state.targets.emplace(handle, fusion::WindowTarget{area.area, model.generation});
+                if (handle) state.targets.emplace(handle, fusion::WindowTarget{
+                    area.area, model.generation, fusion::WindowScope::CrossScreen, verticallyStacked});
             }
         }
     }
@@ -404,7 +412,8 @@ void drawButton(AppState& state, const DRAWITEMSTRUCT& item) {
     const bool enabled = !(item.itemState & ODS_DISABLED);
     const bool down = (item.itemState & ODS_SELECTED) != 0;
     const bool inspector = id == kMerge || id == kSplit || id == kNativeMenu || id == kAutomatic ||
-        id == kSelectDisplay || id == kFuseRecent || id == kRestoreRecent || id == kAutomaticMaximize;
+        id == kSelectDisplay || id == kFuseRecent || id == kRestoreRecent ||
+        id == kAutomaticMaximize || id == kVerticalFullscreen;
     auto rect = item.rcItem;
     if (const auto base = CreateSolidBrush(inspector ? c.panel : c.page)) {
         FillRect(item.hDC, &rect, base);
@@ -532,7 +541,7 @@ void drawWorkspace(AppState& state, HDC dc, RECT client) {
         ? L"快捷键冲突，可在「选项」修改"
         : L"键盘  Ctrl+Alt+" + std::wstring(1, static_cast<wchar_t>(state.profile.fuseKey)) +
           L" / Ctrl+Alt+" + std::wstring(1, static_cast<wchar_t>(state.profile.restoreKey));
-    text(x, y + p(454), w, p(20), shortcutLabel, state.detail, c.muted);
+    text(x, y + p(494), w, p(20), shortcutLabel, state.detail, c.muted);
     RECT status{p(24), client.bottom - p(49), client.right - p(24), client.bottom - p(17)};
     rounded(dc, status, p(7), c.canvas, c.border);
 }
@@ -657,6 +666,8 @@ void showOptions(AppState& state, POINT point, bool taskbarsOnly = false) {
         AppendMenuW(menu, MF_STRING | (state.profile.automaticMaximize ? MF_CHECKED : 0) |
             (state.profile.enabled && state.profile.automatic ? 0 : MF_GRAYED),
             kAutomaticMaximize, L"自动跨屏最大化");
+        AppendMenuW(menu, MF_STRING | (state.profile.verticalFullscreen ? MF_CHECKED : 0) |
+            (state.profile.enabled ? 0 : MF_GRAYED), kVerticalFullscreen, L"竖向跨屏全屏");
     }
     std::vector<fusion::MonitorId> nativeChoices;
     if (const auto nativeMenu = taskbarsOnly ? menu : CreatePopupMenu()) {
@@ -755,6 +766,10 @@ void updateModeButton(AppState& state) {
         ? L"自动跨屏最大化 · 已暂停"
         : state.profile.automaticMaximize ? L"自动跨屏最大化 · 已开启" : L"自动跨屏最大化 · 已关闭");
     EnableWindow(maximize, state.profile.enabled && state.profile.automatic);
+    const auto fullscreen = GetDlgItem(state.window, kVerticalFullscreen);
+    SetWindowTextW(fullscreen, !state.profile.enabled ? L"竖向跨屏全屏 · 已暂停" :
+        state.profile.verticalFullscreen ? L"竖向跨屏全屏 · 已开启" : L"竖向跨屏全屏 · 已关闭");
+    EnableWindow(fullscreen, state.profile.enabled);
     EnableWindow(GetDlgItem(state.window, kFuseRecent), state.profile.enabled);
     InvalidateRect(state.window, nullptr, FALSE);
 }
@@ -911,6 +926,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             {kSelectDisplay, L"选择显示器"}, {kMerge, L"合并"}, {kSplit, L"拆分"},
             {kNativeMenu, L"原生副屏任务栏"}, {kAutomatic, L"自动跨屏"},
             {kAutomaticMaximize, L"自动跨屏最大化"},
+            {kVerticalFullscreen, L"竖向跨屏全屏"},
             {kFuseRecent, L"跨屏最近窗口"}, {kRestoreRecent, L"恢复最近窗口"}
         };
         for (const auto& button : buttons)
@@ -938,6 +954,8 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
                 setStatus(*state, L"已完成窗口跨屏最大化。");
             else if (!state->exiting && std::string_view(action) == "single screen rectangle verified")
                 setStatus(*state, L"已填满单屏，包含隐藏任务栏原来占用的区域。");
+            else if (!state->exiting && std::string_view(action) == "fullscreen rectangle verified")
+                setStatus(*state, L"全屏窗口已扩展至竖向合并组。");
             else if (!state->exiting && std::string_view(action) == "restoration verified")
                 setStatus(*state, L"窗口已恢复。");
         };
@@ -996,12 +1014,23 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             if ((!enabled && command == kEnabled) ||
                 (wasAutomatic && !state->profile.allowsAutomaticMaximize()))
                 state->controller.restoreCrossScreen(GetTickCount64());
+            if (!state->profile.enabled) state->controller.restoreFullscreen(GetTickCount64());
             rebuildTargets(*state);
             scheduleMotion(*state);
             updateModeButton(*state);
             const std::wstring name = command == kAutomaticMaximize ? L"自动跨屏最大化" :
                 command == kAutomatic ? L"自动跨屏" : L"跨屏";
             setStatus(*state, name + (enabled ? L"已开启。" : L"已关闭。"));
+            save(*state);
+        } else if (command == kVerticalFullscreen && state->profile.enabled) {
+            auto& enabled = state->profile.verticalFullscreen;
+            enabled = !enabled;
+            if (!enabled) state->controller.restoreFullscreen(GetTickCount64());
+            rebuildTargets(*state);
+            scheduleMotion(*state);
+            updateModeButton(*state);
+            setStatus(*state, enabled ? L"竖向跨屏全屏已开启，请在竖向合并组内进入应用全屏。" :
+                L"竖向跨屏全屏已关闭。");
             save(*state);
         } else if (command == kFuseRecent || command == kRestoreRecent) {
             recentAction(*state, command == kRestoreRecent);
@@ -1115,7 +1144,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
     case WM_GETMINMAXINFO: {
         const auto currentDpi = GetDpiForWindow(hwnd);
         const auto dpi = currentDpi ? currentDpi : state->dpi;
-        RECT minimum{0, 0, MulDiv(810, dpi, 96), MulDiv(650, dpi, 96)};
+        RECT minimum{0, 0, MulDiv(810, dpi, 96), MulDiv(690, dpi, 96)};
         AdjustWindowRectExForDpi(&minimum, WS_OVERLAPPEDWINDOW, FALSE, WS_EX_CONTROLPARENT, dpi);
         reinterpret_cast<MINMAXINFO*>(lParam)->ptMinTrackSize = {minimum.right - minimum.left, minimum.bottom - minimum.top};
         break;
@@ -1212,7 +1241,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int show) 
     WNDCLASSW wc{}; wc.hInstance = instance; wc.lpfnWndProc = wndProc; wc.lpszClassName = state.preview ? L"MonitorFusionPreviewWindow" : L"MonitorFusionMainWindow"; wc.hCursor = LoadCursorW(nullptr, IDC_ARROW); wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1); RegisterClassW(&wc);
     const UINT dpi = GetDpiForSystem();
     HWND hwnd = CreateWindowExW(WS_EX_CONTROLPARENT, wc.lpszClassName, state.preview ? L"MonitorFusion · 界面预览" : L"MonitorFusion", WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
-        CW_USEDEFAULT, CW_USEDEFAULT, MulDiv(1040, dpi, 96), MulDiv(720, dpi, 96), nullptr, nullptr, instance, &state);
+        CW_USEDEFAULT, CW_USEDEFAULT, MulDiv(1040, dpi, 96), MulDiv(760, dpi, 96), nullptr, nullptr, instance, &state);
     if (!hwnd) return 1;
     if (std::wstring_view(commandLine) != L"--tray" || !state.tray) {
         ShowWindow(hwnd, show); UpdateWindow(hwnd);
