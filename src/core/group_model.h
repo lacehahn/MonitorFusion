@@ -57,4 +57,6 @@ struct GroupModel {
     [[nodiscard]] bool replay(const MergeTree& tree);
 };
 
+[[nodiscard]] bool isVerticalStack(const GroupNode& group, const GroupModel& model) noexcept;
+
 } // namespace fusion

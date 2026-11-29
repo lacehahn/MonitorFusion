@@ -2,6 +2,7 @@
 #include "core/work_area.h"
 
 #include <algorithm>
+#include <iterator>
 #include <unordered_set>
 
 namespace fusion::win32 {
@@ -15,15 +16,46 @@ DWORD NativeTaskbars::explorerPid() {
     return result;
 }
 
-NativeTaskbars::Identity NativeTaskbars::identify(HWND window, DWORD explorer) {
+NativeTaskbars::Identity NativeTaskbars::identify(HWND window, DWORD explorer, bool includePrimary) {
     if (!explorer) return {};
     DWORD pid{};
     const auto tid = GetWindowThreadProcessId(window, &pid);
     if (!tid || pid != explorer) return {};
     wchar_t name[64]{};
-    if (!GetClassNameW(window, name, 64) || lstrcmpW(name, L"Shell_SecondaryTrayWnd") != 0)
+    if (!GetClassNameW(window, name, 64) || (lstrcmpW(name, L"Shell_SecondaryTrayWnd") != 0 &&
+        !(includePrimary && lstrcmpW(name, L"Shell_TrayWnd") == 0)))
         return {};
     return {pid, tid};
+}
+
+std::unordered_map<MonitorId, Rect> NativeTaskbars::fullscreenWorkAreas(const GroupModel& model) {
+    struct Scan {
+        DWORD explorer;
+        std::unordered_multimap<HMONITOR, Rect> strips;
+    } scan{explorerPid()};
+    if (!scan.explorer || !EnumWindows([](HWND window, LPARAM data) -> BOOL {
+        auto& scan = *reinterpret_cast<Scan*>(data);
+        RECT native{};
+        if (identify(window, scan.explorer, true).pid && IsWindowVisible(window) && GetWindowRect(window, &native)) {
+            const auto monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONULL);
+            scan.strips.emplace(monitor, Rect{native.left, native.top, native.right, native.bottom});
+        }
+        return TRUE;
+    }, reinterpret_cast<LPARAM>(&scan))) return {};
+
+    std::unordered_map<MonitorId, Rect> areas;
+    for (const auto& monitor : model.monitors) {
+        const auto handle = MonitorFromPoint({monitor.bounds.left, monitor.bounds.top}, MONITOR_DEFAULTTONULL);
+        const auto [first, last] = scan.strips.equal_range(handle);
+        if (!handle || first == last || std::next(first) != last) continue;
+        MONITORINFO info{sizeof(info)};
+        if (!GetMonitorInfoW(handle, &info)) continue;
+        const Rect liveWork{info.rcWork.left, info.rcWork.top, info.rcWork.right, info.rcWork.bottom};
+        if (liveWork != monitor.workArea) continue;
+        if (const auto area = releaseTaskbarStrip(monitor.bounds, liveWork, first->second))
+            areas.emplace(monitor.id, *area);
+    }
+    return areas;
 }
 
 NativeTaskbars::Result NativeTaskbars::apply(const GroupModel& model, const std::vector<MonitorId>& selected) {

@@ -11,6 +11,7 @@ namespace fusion::win32 {
 
 class WindowBackend final : public WindowPort {
 public:
+    ~WindowBackend() override;
     std::function<std::optional<WindowTarget>(HMONITOR)> resolve;
     std::function<std::optional<WindowTarget>(HMONITOR)> resolveSingleScreen;
     std::function<void(const char*, DWORD)> report;
@@ -22,9 +23,12 @@ public:
     std::optional<WindowTarget> target(WindowId id) override;
     std::optional<WindowTarget> singleScreenTarget(WindowId id) override;
     std::optional<WindowTarget> fullscreenTarget(WindowId id, const WindowView& view) override;
-    bool capture(WindowId id) override;
+    bool capture(WindowId id, bool preservePrevious = false) override;
+    void resumePreviousPlacement(WindowId id) override;
     bool unmaximize(WindowId id) override;
-    bool resize(WindowId id, Rect work) override;
+    bool resize(WindowId id, Rect work, WindowScope scope) override;
+    void setFullscreenPresentation(WindowId id, bool active) override;
+    void syncFullscreenForeground();
     bool restore(WindowId id, bool minimized, bool rollback) override;
     bool restored(WindowId id, bool minimized, bool rollback) override;
     void forget(WindowId id) override;
@@ -39,7 +43,13 @@ private:
         std::uint64_t identity{};
         bool systemReposition{};
     };
-    std::unordered_map<WindowId, Saved> saved_;
+    struct Placements {
+        Saved current;
+        std::optional<Saved> previous;
+        bool fullscreenPresentation{};
+    };
+    std::unordered_map<WindowId, Placements> saved_;
+    std::optional<WindowId> raisedFullscreen_;
     DWORD error_{};
     bool eligible(HWND window, WindowScope scope, bool managed = false);
     bool check(BOOL result);

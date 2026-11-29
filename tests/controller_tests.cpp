@@ -10,15 +10,36 @@ struct Fake : WindowPort {
     WindowTarget area{work, 1};
     std::optional<WindowTarget> singleArea;
     std::optional<WindowTarget> fullscreenArea;
+    std::optional<Rect> nativeFullscreenBounds;
+    WindowId foregroundWindow{1}, lastResizedWindow{};
+    WindowScope lastResizeScope{WindowScope::CrossScreen};
+    Rect lastResize{};
+    bool presentingFullscreen{};
     int captures{}, unmaxes{}, sizes{}, restores{}, forgotten{}, failures{};
     bool permitted{true}, completed{}, minimized{}, rollback{};
     std::optional<WindowView> inspect(WindowId) override { return view; }
     std::optional<WindowTarget> target(WindowId) override { return area; }
     std::optional<WindowTarget> singleScreenTarget(WindowId) override { return singleArea; }
-    std::optional<WindowTarget> fullscreenTarget(WindowId, const WindowView&) override { return fullscreenArea; }
-    bool capture(WindowId) override { ++captures; return true; }
+    std::optional<WindowTarget> fullscreenTarget(WindowId id, const WindowView& window) override {
+        if (id != foregroundWindow || (nativeFullscreenBounds && window.visible != *nativeFullscreenBounds)) return {};
+        return fullscreenArea;
+    }
+    int preservedPlacements{}, resumedPlacements{};
+    bool capture(WindowId, bool preservePrevious) override {
+        ++captures;
+        if (preservePrevious) ++preservedPlacements;
+        return true;
+    }
+    void resumePreviousPlacement(WindowId) override { ++resumedPlacements; }
     bool unmaximize(WindowId) override { ++unmaxes; return true; }
-    bool resize(WindowId, Rect) override { ++sizes; return permitted; }
+    bool resize(WindowId id, Rect requested, WindowScope scope) override {
+        ++sizes;
+        lastResizedWindow = id;
+        lastResizeScope = scope;
+        lastResize = requested;
+        return permitted;
+    }
+    void setFullscreenPresentation(WindowId, bool active) override { presentingFullscreen = active; }
     bool restore(WindowId, bool min, bool failed) override {
         ++restores; minimized = min; rollback = failed; return true;
     }
@@ -110,9 +131,18 @@ int main() {
     single.event(1, WindowEvent::Changed, 40);
     single.restoreCrossScreen(50);
     expect(local.restores == 0 && single.manages(1), "pause cross-screen leaves single-screen window");
+    single.verticalFullscreen = true;
+    local.fullscreenArea = WindowTarget{work, 1, WindowScope::Fullscreen, true};
+    local.view.borderless = true;
+    local.view.visible = {0, 0, 400, 640};
+    single.event(1, WindowEvent::Changed, 55);
+    expect(local.sizes == 1 && local.preservedPlacements == 0, "single-screen fill does not qualify as prior fusion");
+    local.view.borderless = false;
+    local.view.visible = screen;
     single.fuse(1, 60);
     expect(single.managesCrossScreen(1) && local.captures == 1 && local.sizes == 2,
            "manual cross-screen keeps original placement of single-screen window");
+    expect(local.lastResizeScope == WindowScope::CrossScreen, "ordinary fusion uses ordinary positioning");
 
     Fake priority;
     priority.singleArea = WindowTarget{screen, 1, WindowScope::SingleScreen};
@@ -122,62 +152,114 @@ int main() {
     automatic.event(1, WindowEvent::Changed, 0);
     expect(automatic.managesCrossScreen(1), "automatic cross-screen takes precedence");
 
-    Fake media;
     const Rect nativeFullscreen{0, 0, 800, 600}, portraitGroup{0, -600, 800, 600};
-    media.view = {1, nativeFullscreen, false, false, true};
-    media.fullscreenArea = WindowTarget{portraitGroup, 1, WindowScope::Fullscreen, true};
-    WindowController fullscreen(media);
+    Fake direct;
+    direct.area = WindowTarget{portraitGroup, 1};
+    direct.fullscreenArea = WindowTarget{portraitGroup, 1, WindowScope::Fullscreen, true};
+    direct.nativeFullscreenBounds = nativeFullscreen;
+    direct.view = {1, normal, false, false, false};
+    WindowController fullscreen(direct);
     fullscreen.generation = 1;
-    const auto mediaChanged = [&](std::uint64_t now) { fullscreen.event(1, WindowEvent::Changed, now); };
-    mediaChanged(0);
-    expect(media.sizes == 0, "fullscreen expansion is opt-in");
+    fullscreen.automatic = true;
     fullscreen.verticalFullscreen = true;
-    media.fullscreenArea->verticallyStacked = false;
-    mediaChanged(10);
-    media.fullscreenArea->verticallyStacked = true;
-    media.fullscreenArea->work = {0, 0, 1600, 600};
-    mediaChanged(20);
-    expect(media.sizes == 0, "fullscreen requires a vertically stacked portrait work area");
-    media.fullscreenArea->work = portraitGroup;
-    mediaChanged(30);
-    expect(media.sizes == 1 && media.unmaxes == 0 && fullscreen.pending(),
-           "borderless fullscreen expands without native unmaximize");
-    media.view.visible = portraitGroup;
-    mediaChanged(40);
-    fullscreen.restoreCrossScreen(50);
-    expect(media.restores == 0 && fullscreen.manages(1) && !fullscreen.pending(),
-           "automatic maximize pause leaves verified fullscreen alone");
-    media.view.visible = nativeFullscreen;
-    mediaChanged(60);
-    mediaChanged(70);
-    expect(!fullscreen.manages(1) && media.sizes == 1 && media.restores == 0,
-           "returning to single-monitor fullscreen does not fight the app");
-    media.view.visible = normal;
-    media.view.borderless = false;
-    mediaChanged(80);
-    media.view = {1, nativeFullscreen, false, false, true};
-    mediaChanged(90);
-    media.view.visible = portraitGroup;
-    mediaChanged(100);
-    fullscreen.verticalFullscreen = false;
-    fullscreen.restoreFullscreen(110);
-    expect(media.restores == 1 && fullscreen.pending(), "disabling fullscreen restores original placement");
-    media.completed = true;
-    media.view.visible = nativeFullscreen;
-    mediaChanged(120);
-    expect(!fullscreen.manages(1), "fullscreen restoration is verified");
-
-    fullscreen.verticalFullscreen = true;
-    fullscreen.event(1, WindowEvent::Destroyed, 130);
-    media.view.identity = 2;
-    media.completed = false;
-    mediaChanged(140);
+    fullscreen.event(1, WindowEvent::Changed, 0);
+    direct.view = {1, nativeFullscreen, false, false, true};
+    fullscreen.event(1, WindowEvent::Changed, 10);
+    expect(direct.sizes == 0 && !fullscreen.manages(1), "direct fullscreen stays on the native monitor");
+    direct.view = {1, normal, false, false, false};
+    fullscreen.fuse(1, 20);
+    expect(direct.sizes == 1 && fullscreen.pending(), "waiting for cross-screen maximize verification");
+    direct.view = {1, nativeFullscreen, false, false, true};
+    fullscreen.event(1, WindowEvent::Changed, 30);
     fullscreen.tick(500);
-    fullscreen.tick(1700);
-    expect(media.rollback && media.sizes == 4 && media.restores == 2,
-           "fullscreen resize refusal rolls back after one retry");
-    media.completed = true;
-    mediaChanged(1710);
-    mediaChanged(1720);
-    expect(!fullscreen.manages(1) && media.sizes == 4, "failed fullscreen is not retried on duplicate events");
+    expect(direct.sizes == 1 && direct.restores == 0 && !fullscreen.manages(1),
+           "fullscreen before cross-screen maximize finishes stays on the native monitor");
+
+    Fake playing;
+    const Rect groupWithTaskbarStrip{0, -600, 800, 624};
+    playing.area = WindowTarget{portraitGroup, 1};
+    playing.fullscreenArea = WindowTarget{portraitGroup, 1, WindowScope::Fullscreen, true, groupWithTaskbarStrip};
+    playing.nativeFullscreenBounds = nativeFullscreen;
+    WindowController player(playing);
+    player.generation = 1;
+    player.automatic = true;
+    const auto playerChanged = [&](std::uint64_t now) { player.event(1, WindowEvent::Changed, now); };
+    playerChanged(10);
+    playing.view.zoomed = false;
+    playerChanged(20);
+    playing.view.visible = portraitGroup;
+    playerChanged(30);
+    expect(player.managesCrossScreen(1) && playing.sizes == 1 && playing.lastResize == portraitGroup &&
+           !playing.presentingFullscreen, "ordinary cross-screen maximize reserves the visible taskbar");
+    playing.view.visible = nativeFullscreen;
+    playing.view.borderless = true;
+    playerChanged(32);
+    expect(playing.sizes == 1, "a verified cross-screen window stays native fullscreen when the switch is off");
+    player.verticalFullscreen = true;
+    playing.fullscreenArea->verticallyStacked = false;
+    playerChanged(34);
+    expect(playing.sizes == 1, "a verified horizontal or mixed group stays native fullscreen");
+    playing.fullscreenArea->verticallyStacked = true;
+    playing.fullscreenArea->work = {800, -600, 1600, 600};
+    playerChanged(36);
+    expect(playing.sizes == 1, "fullscreen may not move the window to a different merged group");
+    playing.fullscreenArea->work = portraitGroup;
+    playing.foregroundWindow = 2;
+    player.event(2, WindowEvent::Changed, 37);
+    playerChanged(38);
+    expect(playing.sizes == 1 && !player.manages(2), "another window cannot inherit verified cross-screen maximize");
+    playing.foregroundWindow = 1;
+    playerChanged(40);
+    expect(playing.sizes == 2 && playing.lastResizeScope == WindowScope::Fullscreen &&
+           playing.preservedPlacements == 1 && player.pending() && playing.lastResizedWindow == 1 &&
+           playing.lastResize == groupWithTaskbarStrip && !playing.presentingFullscreen,
+           "video fullscreen expands the same already verified window");
+    playing.view.visible = groupWithTaskbarStrip;
+    playerChanged(50);
+    expect(playing.presentingFullscreen, "verified fullscreen is presented above the taskbar");
+    player.fullscreenForegroundChanged(2, 51);
+    expect(playing.lastResize == portraitGroup && !playing.presentingFullscreen,
+           "background fullscreen yields the taskbar area");
+    playing.view.visible = portraitGroup;
+    playerChanged(52);
+    player.fullscreenForegroundChanged(1, 53);
+    expect(playing.lastResize == groupWithTaskbarStrip, "returning to the fullscreen window fills the taskbar area again");
+    playing.view.visible = groupWithTaskbarStrip;
+    playerChanged(54);
+    expect(playing.presentingFullscreen, "returning foreground fullscreen is presented after verification");
+    playing.view.visible = portraitGroup;
+    playing.view.borderless = false;
+    playerChanged(60);
+    expect(player.managesCrossScreen(1) && playing.resumedPlacements == 1 && playing.restores == 0 &&
+           !playing.presentingFullscreen,
+           "leaving video fullscreen keeps the original maximize placement");
+    playing.view = {1, nativeFullscreen, false, false, true};
+    playerChanged(70);
+    expect(playing.sizes == 5 && playing.preservedPlacements == 2, "the next video fullscreen is also detected");
+    playing.view.visible = groupWithTaskbarStrip;
+    playerChanged(80);
+    player.verticalFullscreen = false;
+    player.restoreFullscreen(90);
+    expect(!playing.presentingFullscreen, "disabling fullscreen releases the taskbar immediately");
+    playing.completed = true;
+    playing.view.visible = nativeFullscreen;
+    playerChanged(100);
+    expect(player.managesCrossScreen(1) && playing.resumedPlacements == 2 && playing.restores == 1,
+           "turning fullscreen off preserves the earlier maximize placement");
+    playing.view = {1, portraitGroup, false, false, false};
+    playerChanged(110);
+    player.verticalFullscreen = true;
+    playing.view = {1, nativeFullscreen, false, false, true};
+    playerChanged(120);
+    player.tick(500);
+    player.tick(1700);
+    expect(playing.rollback && playing.sizes == 7 && playing.restores == 2 &&
+           playing.lastResizeScope == WindowScope::Fullscreen, "fullscreen refusal rolls back after one retry");
+    playerChanged(1710);
+    playerChanged(1720);
+    expect(player.managesCrossScreen(1) && playing.sizes == 7, "duplicate events after rollback do not retry fullscreen");
+    playing.view = {1, portraitGroup, false, false, false};
+    playerChanged(1730);
+    player.restore(1, 1740);
+    expect(playing.restores == 3, "restore still works after returning to the ordinary window");
 }

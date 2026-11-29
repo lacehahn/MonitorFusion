@@ -73,7 +73,19 @@ int wmain(int argc, wchar_t** argv) {
             std::cout << " visible=";
             printRect(std::cout, rect(frame));
         }
+        unsigned coveredTaskbars{};
+        auto below = GetWindow(hwnd, GW_HWNDNEXT);
+        for (unsigned remaining = 4096; below && remaining; --remaining, below = GetWindow(below, GW_HWNDNEXT)) {
+            wchar_t type[64]{};
+            RECT native{};
+            if (!IsWindowVisible(below) || !GetClassNameW(below, type, 64) || !GetWindowRect(below, &native)) continue;
+            const std::wstring_view name(type);
+            if ((name == L"Shell_TrayWnd" || name == L"Shell_SecondaryTrayWnd") &&
+                rect(frame).contains(rect(native))) ++coveredTaskbars;
+        }
         std::cout << " zoomed=" << IsZoomed(hwnd) << " minimized=" << IsIconic(hwnd)
+                  << " topmost=" << ((GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0)
+                  << " coveredTaskbars=" << coveredTaskbars
                   << " dpi=" << GetDpiForWindow(hwnd) << '\n';
         return 0;
     }

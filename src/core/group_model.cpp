@@ -39,6 +39,15 @@ bool GroupModel::hasMember(const MonitorId& id) const noexcept {
     });
 }
 
+bool isVerticalStack(const GroupNode& group, const GroupModel& model) noexcept {
+    if (group.members.size() < 2 || !group.bounds.valid()) return false;
+    // 有效合并组已验证无洞。每块屏都跨满组宽，才能保证只有上下接缝。
+    return std::all_of(group.members.begin(), group.members.end(), [&](const auto& id) {
+        const auto* monitor = model.monitor(id);
+        return monitor && monitor->bounds.left == group.bounds.left && monitor->bounds.right == group.bounds.right;
+    });
+}
+
 bool GroupModel::mergeGroups(const std::string& first, const std::string& second) {
     auto* a = group(first);
     auto* b = group(second);

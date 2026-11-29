@@ -130,4 +130,41 @@ static void topologyViewTests() {
                == Rect{100, 0, 300, 200}, "extreme physical coordinates");
 }
 
-int main() { geometryTests(); groupTests(); workAreaTests(); topologyViewTests(); std::cout << "fusion_core_tests: PASS\n"; }
+static void fullscreenLayoutTests() {
+    using fusion::GroupModel;
+    using fusion::MergeTree;
+    const auto stack = [](Rect first, Rect second) {
+        GroupModel model;
+        model.monitors = {{"a", "A", first, first}, {"b", "B", second, second}};
+        model.resetToSingletons();
+        expect(model.mergeGroups("group-a", "group-b"), "fullscreen layout is a valid merge");
+        return fusion::isVerticalStack(model.groups.back(), model);
+    };
+    expect(stack({-1920, -1080, 0, 0}, {-1920, 0, 0, 1080}), "1920x2160 vertical pair supports fullscreen");
+    expect(stack({0, 0, 1080, 1000}, {0, 1000, 1080, 2000}), "equal widths with different native aspect ratios");
+    expect(stack({0, 0, 1920, 960}, {0, 960, 1920, 1920}), "a square layout can still be a vertical stack");
+    expect(stack({0, 0, 2560, 1080}, {0, 1080, 2560, 2160}), "a wide layout can still be a vertical stack");
+    expect(!stack({0, 0, 1080, 2560}, {1080, 0, 2160, 2560}), "tall horizontal pair stays on one screen");
+
+    GroupModel grid;
+    grid.monitors = {
+        {"a", "A", {0, 0, 1080, 1440}, {0, 0, 1080, 1440}},
+        {"b", "B", {1080, 0, 2160, 1440}, {1080, 0, 2160, 1440}},
+        {"c", "C", {0, 1440, 1080, 2880}, {0, 1440, 1080, 2880}},
+        {"d", "D", {1080, 1440, 2160, 2880}, {1080, 1440, 2160, 2880}},
+    };
+    grid.resetToSingletons();
+    expect(!fusion::isVerticalStack(grid.groups.front(), grid), "a single portrait screen is not a stack");
+    const MergeTree twoRows{"", {{"", {{"a"}, {"b"}}}, {"", {{"c"}, {"d"}}}}};
+    expect(grid.replay(twoRows) && !fusion::isVerticalStack(grid.groups.back(), grid),
+           "tall grid stays on one screen despite its vertical seam");
+}
+
+int main() {
+    geometryTests();
+    groupTests();
+    workAreaTests();
+    topologyViewTests();
+    fullscreenLayoutTests();
+    std::cout << "fusion_core_tests: PASS\n";
+}

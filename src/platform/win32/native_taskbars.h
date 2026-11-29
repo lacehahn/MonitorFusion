@@ -19,6 +19,7 @@ public:
     NativeTaskbars& operator=(const NativeTaskbars&) = delete;
     ~NativeTaskbars();
     Result apply(const GroupModel& model, const std::vector<MonitorId>& selected);
+    [[nodiscard]] static std::unordered_map<MonitorId, Rect> fullscreenWorkAreas(const GroupModel& model);
     void restore();
 
 private:
@@ -26,7 +27,7 @@ private:
         DWORD pid{}, tid{};
         bool operator==(const Identity&) const = default;
     };
-    static Identity identify(HWND window, DWORD explorer);
+    static Identity identify(HWND window, DWORD explorer, bool includePrimary = false);
     static DWORD explorerPid();
     struct HiddenBar { Identity identity; MonitorId monitor; Rect strip; };
     std::unordered_map<HWND, HiddenBar> owned_;

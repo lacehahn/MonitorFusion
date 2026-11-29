@@ -276,21 +276,30 @@ void rebuildTargets(AppState& state) {
         }
     }
     if (!usable) return;
+    auto fullscreenModel = model;
+    const auto fullscreenAreas = state.controller.verticalFullscreen
+        ? fusion::win32::NativeTaskbars::fullscreenWorkAreas(model) : std::unordered_map<fusion::MonitorId, fusion::Rect>{};
+    for (auto& monitor : fullscreenModel.monitors) {
+        if (const auto area = fullscreenAreas.find(monitor.id); area != fullscreenAreas.end())
+            monitor.hiddenTaskbarWorkArea = area->second;
+    }
     for (auto& group : model.groups) {
         if (!group.enabled || group.members.size() < 2) continue;
         const auto area = fusion::computeGroupWorkArea(group, model);
         if (!area.valid()) continue;
         group.workArea = area.area;
-        const bool verticallyStacked = std::any_of(group.members.begin(), group.members.end(), [&](const auto& id) {
-            const auto* monitor = model.monitor(id);
-            return monitor && monitor->bounds.height() < group.bounds.height();
-        });
+        const bool verticallyStacked = fusion::isVerticalStack(group, model);
+        std::optional<fusion::Rect> fullscreenWork;
+        if (verticallyStacked && !fullscreenAreas.empty()) {
+            const auto full = fusion::computeGroupWorkArea(group, fullscreenModel);
+            if (full.valid() && full.area != area.area) fullscreenWork = full.area;
+        }
         for (const auto& id : group.members) {
             const auto* monitor = model.monitor(id);
             if (monitor && monitor->stableIdentity) {
                 const auto handle = MonitorFromPoint({monitor->bounds.left, monitor->bounds.top}, MONITOR_DEFAULTTONULL);
                 if (handle) state.targets.emplace(handle, fusion::WindowTarget{
-                    area.area, model.generation, fusion::WindowScope::CrossScreen, verticallyStacked});
+                    area.area, model.generation, fusion::WindowScope::CrossScreen, verticallyStacked, fullscreenWork});
             }
         }
     }
@@ -1029,7 +1038,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             rebuildTargets(*state);
             scheduleMotion(*state);
             updateModeButton(*state);
-            setStatus(*state, enabled ? L"竖向跨屏全屏已开启，请在竖向合并组内进入应用全屏。" :
+            setStatus(*state, enabled ? L"竖向跨屏全屏已开启，请先跨屏最大化目标窗口，再进入应用全屏。" :
                 L"竖向跨屏全屏已关闭。");
             save(*state);
         } else if (command == kFuseRecent || command == kRestoreRecent) {
@@ -1070,13 +1079,23 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         break;
     }
     case WM_ACTIVATE:
-        if (LOWORD(wParam) != WA_INACTIVE) rememberRecent(*state, reinterpret_cast<HWND>(lParam));
+        if (LOWORD(wParam) != WA_INACTIVE) {
+            state->backend.syncFullscreenForeground();
+            state->controller.fullscreenForegroundChanged(reinterpret_cast<fusion::WindowId>(hwnd), GetTickCount64());
+            scheduleMotion(*state);
+            rememberRecent(*state, reinterpret_cast<HWND>(lParam));
+        }
         break;
     case fusion::win32::WinEvents::message: {
         ++state->receivedEvents;
         const auto id = static_cast<fusion::WindowId>(wParam);
         const auto event = static_cast<fusion::WindowEvent>(lParam);
-        if (event == fusion::WindowEvent::Foreground) rememberRecent(*state, reinterpret_cast<HWND>(id));
+        if (event == fusion::WindowEvent::Foreground) {
+            state->backend.syncFullscreenForeground();
+            state->controller.fullscreenForegroundChanged(reinterpret_cast<fusion::WindowId>(GetForegroundWindow()),
+                GetTickCount64());
+            rememberRecent(*state, reinterpret_cast<HWND>(id));
+        }
         if (event == fusion::WindowEvent::Destroyed && id == state->recentWindow) {
             state->recentWindow = 0;
             state->recentIdentity = 0;

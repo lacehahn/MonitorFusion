@@ -42,6 +42,35 @@ bool WindowController::validTarget(const std::optional<WindowTarget>& target) co
     return target && target->generation == generation && target->work.valid();
 }
 
+std::optional<WindowTarget> WindowController::detectFullscreen(WindowId id, const WindowView& view,
+                                                               const WindowTarget& fused) {
+    const auto previous = handledFullscreen_.find(id);
+    if (previous != handledFullscreen_.end()) {
+        if (previous->second.identity == view.identity &&
+            (view.minimized || (view.borderless && previous->second.visible == view.visible))) return {};
+        handledFullscreen_.erase(previous);
+    }
+    if (!verticalFullscreen || !view.borderless || view.zoomed || view.minimized || moving_.contains(id)) return {};
+    auto target = port_.fullscreenTarget(id, view);
+    if (!validTarget(target) || !target->verticallyStacked || target->work != fused.work) return {};
+    handledFullscreen_[id] = view;
+    target->work = target->fullscreenWork.value_or(target->work);
+    return target;
+}
+
+void WindowController::finishFullscreen(WindowId id, Operation& op, const WindowView& view, bool restored) {
+    port_.setFullscreenPresentation(id, false);
+    if (!validTarget(op.previousTarget) || view.zoomed || (!restored && view.borderless &&
+        view.visible != op.previousTarget->work && view.visible != op.origin.visible)) {
+        dismiss(id);
+        return;
+    }
+    port_.resumePreviousPlacement(id);
+    op.target = *op.previousTarget;
+    op.previousTarget.reset();
+    op.phase = view.minimized ? Phase::Minimized : Phase::Fused;
+}
+
 bool WindowController::managesCrossScreen(WindowId id) const noexcept {
     const auto found = operations_.find(id);
     return found != operations_.end() && found->second.target.scope == WindowScope::CrossScreen;
@@ -60,6 +89,7 @@ void WindowController::begin(WindowId id, const WindowView& view, WindowTarget t
 
 void WindowController::requestRestore(WindowId id, Operation& op, const WindowView& view,
                                       std::uint64_t now, bool rollback) {
+    if (op.target.scope == WindowScope::Fullscreen) port_.setFullscreenPresentation(id, false);
     op.phase = Phase::Restoring;
     op.deadline = now + limit;
     op.started = now;
@@ -76,7 +106,7 @@ void WindowController::apply(WindowId id, Operation& op, std::uint64_t now) {
     op.deadline = now + limit;
     op.retryAt = now + settle;
     op.retried = false;
-    if (!port_.resize(id, op.target.work)) {
+    if (!port_.resize(id, op.target.work, op.target.scope)) {
         port_.failure("resize request");
         if (const auto view = port_.inspect(id); view && view->identity == op.origin.identity)
             requestRestore(id, op, *view, now, true);
@@ -89,10 +119,10 @@ void WindowController::restore(WindowId id, std::uint64_t now) {
     if (found == operations_.end()) return;
     const auto view = port_.inspect(id);
     if (!view || view->identity != found->second.origin.identity) { dismiss(id); return; }
-    const auto& op = found->second;
+    auto& op = found->second;
     if (op.target.scope == WindowScope::Fullscreen && !view->minimized &&
         (!view->borderless || view->zoomed || (op.phase == Phase::Fused && view->visible != op.target.work))) {
-        dismiss(id);
+        finishFullscreen(id, op, *view, false);
         return;
     }
     requestRestore(id, found->second, *view, now, false);
@@ -112,8 +142,10 @@ void WindowController::restoreFullscreen(std::uint64_t now) {
 
 void WindowController::restoreMatching(std::uint64_t now, std::optional<WindowScope> scope) {
     std::vector<WindowId> ids;
-    for (const auto& [id, op] : operations_)
+    for (auto& [id, op] : operations_) {
+        if (op.previousTarget && (!scope || op.previousTarget->scope == *scope)) op.previousTarget.reset();
         if (!scope || op.target.scope == *scope) ids.push_back(id);
+    }
     for (auto id : ids) restore(id, now);
 }
 
@@ -121,16 +153,24 @@ void WindowController::inspectOperation(WindowId id, const WindowView& view, std
     auto& op = operations_.at(id);
     if (view.identity != op.origin.identity) { dismiss(id); return; }
     const bool fullscreen = op.target.scope == WindowScope::Fullscreen;
+    if (!view.minimized && !view.borderless) handledFullscreen_.erase(id);
     if (fullscreen && !view.minimized && (!view.borderless || view.zoomed ||
         (op.phase == Phase::Fused && view.visible != op.target.work))) {
         // 退出全屏时应用负责恢复自己的窗口位置和样式。
         if (view.zoomed) handledZoom_[id] = view.identity;
         if (view.visible != op.origin.visible || !view.borderless) handledFullscreen_.erase(id);
-        dismiss(id);
+        finishFullscreen(id, op, view, false);
         return;
     }
     if (op.target.generation != generation && op.phase != Phase::Restoring && op.phase != Phase::Failed) {
         requestRestore(id, op, view, now, false);
+        return;
+    }
+    if (op.target.scope == WindowScope::CrossScreen &&
+        (op.phase == Phase::Unmaximizing || op.phase == Phase::Resizing) && view.borderless &&
+        !view.zoomed && !view.minimized && view.visible != op.target.work && port_.fullscreenTarget(id, view)) {
+        // 没有验证完成的跨屏最大化不能接管应用刚进入的原生全屏。
+        dismiss(id);
         return;
     }
     switch (op.phase) {
@@ -147,6 +187,7 @@ void WindowController::inspectOperation(WindowId id, const WindowView& view, std
         else if (view.zoomed) requestRestore(id, op, view, now, false);
         else if (view.visible == op.target.work) {
             op.phase = Phase::Fused;
+            if (fullscreen && op.target.fullscreenWork == op.target.work) port_.setFullscreenPresentation(id, true);
             port_.completed(fullscreen ? "fullscreen rectangle verified" :
                             op.target.scope == WindowScope::CrossScreen ? "fused rectangle verified" :
                             "single screen rectangle verified", now - op.started);
@@ -156,12 +197,27 @@ void WindowController::inspectOperation(WindowId id, const WindowView& view, std
             requestRestore(id, op, view, now, true);
         } else if (timer && now >= op.retryAt && !op.retried) {
             op.retried = true;
-            if (!port_.resize(id, op.target.work)) requestRestore(id, op, view, now, true);
+            if (!port_.resize(id, op.target.work, op.target.scope)) requestRestore(id, op, view, now, true);
         }
         break;
     case Phase::Fused:
-        if (view.minimized) op.phase = Phase::Minimized;
+        if (view.minimized) {
+            op.phase = Phase::Minimized;
+            if (fullscreen) port_.setFullscreenPresentation(id, false);
+        }
         else if (view.zoomed) requestRestore(id, op, view, now, false);
+        else if (op.target.scope == WindowScope::CrossScreen && view.visible != op.target.work) {
+            if (const auto target = detectFullscreen(id, view, op.target)) {
+                // 播放器在同一个 HWND 上进入全屏时，保留此前普通窗口的还原位置。
+                if (!port_.capture(id, true)) { port_.failure("capture fullscreen"); break; }
+                op.previousTarget = op.target;
+                op.fullscreenInsetWork = op.target.work;
+                op.origin = view;
+                op.target = *target;
+                op.started = now;
+                apply(id, op, now);
+            }
+        }
         break;
     case Phase::Minimized:
         if (!view.minimized) {
@@ -170,7 +226,10 @@ void WindowController::inspectOperation(WindowId id, const WindowView& view, std
                 op.phase = Phase::Unmaximizing;
                 op.deadline = now + limit;
                 if (!port_.unmaximize(id)) requestRestore(id, op, view, now, false);
-            } else if (view.visible == op.target.work) op.phase = Phase::Fused;
+            } else if (view.visible == op.target.work) {
+                op.phase = Phase::Fused;
+                if (fullscreen && op.target.fullscreenWork == op.target.work) port_.setFullscreenPresentation(id, true);
+            }
             else apply(id, op, now);
         }
         break;
@@ -179,7 +238,8 @@ void WindowController::inspectOperation(WindowId id, const WindowView& view, std
             if (view.zoomed) handledZoom_[id] = view.identity;
             else handledZoom_.erase(id);
             port_.completed(op.rollback ? "rollback verified" : "restoration verified", now - op.started);
-            dismiss(id);
+            if (fullscreen) finishFullscreen(id, op, view, true);
+            else dismiss(id);
         } else if (now >= op.deadline) {
             op.phase = Phase::Failed;
             port_.failure("restore timeout");
@@ -187,6 +247,30 @@ void WindowController::inspectOperation(WindowId id, const WindowView& view, std
         break;
     case Phase::Failed:
         break;
+    }
+}
+
+void WindowController::fullscreenForegroundChanged(WindowId foreground, std::uint64_t now) {
+    // 后台全屏仍是全屏窗口，但要为任务栏让出空间。切回后按同一全屏状态重新铺满。
+    std::vector<WindowId> candidates;
+    for (const auto& [id, op] : operations_) {
+        if (op.target.scope == WindowScope::Fullscreen && op.target.fullscreenWork &&
+            op.target.generation == generation &&
+            (op.phase == Phase::Fused || op.phase == Phase::Resizing || op.phase == Phase::Minimized))
+            candidates.push_back(id);
+    }
+    for (const auto id : candidates) {
+        auto& op = operations_.at(id);
+        const auto next = id == foreground ? *op.target.fullscreenWork : op.fullscreenInsetWork;
+        if (next == op.target.work) continue;
+        const auto view = port_.inspect(id);
+        if (!view || view->identity != op.origin.identity || (!view->minimized && (view->zoomed || !view->borderless)))
+            continue;
+        port_.setFullscreenPresentation(id, false);
+        op.target.work = next;
+        op.started = now;
+        if (view->minimized) op.phase = Phase::Minimized;
+        else apply(id, op, now);
     }
 }
 
@@ -216,21 +300,8 @@ void WindowController::event(WindowId id, WindowEvent kind, std::uint64_t now) {
         inspectOperation(id, *view, now, false);
         return;
     }
-    const auto previousFullscreen = handledFullscreen_.find(id);
-    const bool repeatedFullscreen = previousFullscreen != handledFullscreen_.end() &&
-        previousFullscreen->second.identity == view->identity &&
-        (view->minimized || (view->borderless && previousFullscreen->second.visible == view->visible));
-    if (!repeatedFullscreen) handledFullscreen_.erase(id);
     if (!view->zoomed) {
         if (!view->minimized) handledZoom_.erase(id);
-        if (verticalFullscreen && view->borderless && !view->minimized && !repeatedFullscreen && !moving_.contains(id)) {
-            const auto target = port_.fullscreenTarget(id, *view);
-            if (validTarget(target) && target->verticallyStacked && target->work.height() > target->work.width() &&
-                target->work != view->visible) {
-                handledFullscreen_[id] = *view;
-                begin(id, *view, *target, now);
-            }
-        }
         return;
     }
     if (view->minimized) return;

@@ -24,6 +24,7 @@ struct WindowTarget {
     std::uint64_t generation{};
     WindowScope scope{WindowScope::CrossScreen};
     bool verticallyStacked{};
+    std::optional<Rect> fullscreenWork;
 };
 enum class WindowEvent { Changed, Destroyed, MoveStart, MoveEnd, Foreground };
 
@@ -34,9 +35,11 @@ public:
     virtual std::optional<WindowTarget> target(WindowId id) = 0;
     virtual std::optional<WindowTarget> singleScreenTarget(WindowId) { return {}; }
     virtual std::optional<WindowTarget> fullscreenTarget(WindowId, const WindowView&) { return {}; }
-    virtual bool capture(WindowId id) = 0;
+    virtual bool capture(WindowId id, bool preservePrevious = false) = 0;
+    virtual void resumePreviousPlacement(WindowId) {}
     virtual bool unmaximize(WindowId id) = 0;
-    virtual bool resize(WindowId id, Rect work) = 0;
+    virtual bool resize(WindowId id, Rect work, WindowScope scope) = 0;
+    virtual void setFullscreenPresentation(WindowId, bool) {}
     virtual bool restore(WindowId id, bool minimized, bool rollback) = 0;
     virtual bool restored(WindowId id, bool minimized, bool rollback) = 0;
     virtual void forget(WindowId id) = 0;
@@ -58,6 +61,7 @@ public:
     void restoreCrossScreen(std::uint64_t now);
     void restoreFullscreen(std::uint64_t now);
     void event(WindowId id, WindowEvent kind, std::uint64_t now);
+    void fullscreenForegroundChanged(WindowId foreground, std::uint64_t now);
     void tick(std::uint64_t now);
     [[nodiscard]] bool pending() const;
     [[nodiscard]] bool manages(WindowId id) const noexcept { return operations_.contains(id); }
@@ -74,9 +78,13 @@ private:
         bool rollback{};
         bool keepMinimized{};
         std::uint64_t started{};
+        std::optional<WindowTarget> previousTarget;
+        Rect fullscreenInsetWork;
     };
     void restoreMatching(std::uint64_t now, std::optional<WindowScope> scope);
     bool validTarget(const std::optional<WindowTarget>& target) const;
+    std::optional<WindowTarget> detectFullscreen(WindowId id, const WindowView& view, const WindowTarget& fused);
+    void finishFullscreen(WindowId id, Operation& op, const WindowView& view, bool restored);
     void begin(WindowId id, const WindowView& view, WindowTarget target, std::uint64_t now);
     void apply(WindowId id, Operation& op, std::uint64_t now);
     void inspectOperation(WindowId id, const WindowView& view, std::uint64_t now, bool timer);

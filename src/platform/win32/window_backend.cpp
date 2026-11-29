@@ -47,6 +47,10 @@ void CALLBACK winEvent(HWINEVENTHOOK, DWORD event, HWND window, LONG object, LON
 }
 } // namespace
 
+WindowBackend::~WindowBackend() {
+    if (raisedFullscreen_) setFullscreenPresentation(*raisedFullscreen_, false);
+}
+
 std::optional<WindowView> WindowBackend::inspect(WindowId id) {
     HWND window = handle(id);
     const auto tag = identity(window);
@@ -138,7 +142,8 @@ bool WindowBackend::check(BOOL result) {
     return result != FALSE;
 }
 
-bool WindowBackend::capture(WindowId id) {
+bool WindowBackend::capture(WindowId id, bool preservePrevious) {
+    if (preservePrevious && !saved_.contains(id)) return false;
     const auto window = handle(id);
     Saved item;
     item.identity = identity(window);
@@ -147,15 +152,24 @@ bool WindowBackend::capture(WindowId id) {
     if (!item.identity || !check(GetWindowPlacement(window, &item.placement)) ||
         !check(GetWindowRect(window, &screen))) return false;
     item.screen = rect(screen);
-    saved_[id] = item;
+    auto& placements = saved_[id];
+    if (preservePrevious) placements.previous = placements.current;
+    else placements.previous.reset();
+    placements.current = item;
     return true;
+}
+
+void WindowBackend::resumePreviousPlacement(WindowId id) {
+    auto& placements = saved_.at(id);
+    placements.current = *placements.previous;
+    placements.previous.reset();
 }
 
 bool WindowBackend::unmaximize(WindowId id) {
     return check(ShowWindowAsync(handle(id), SW_RESTORE));
 }
 
-bool WindowBackend::resize(WindowId id, Rect work) {
+bool WindowBackend::resize(WindowId id, Rect work, WindowScope scope) {
     ++resizeRequests;
     const auto window = handle(id);
     RECT bounds{};
@@ -171,12 +185,43 @@ bool WindowBackend::resize(WindowId id, Rect work) {
         error_ = ERROR_ARITHMETIC_OVERFLOW;
         return false;
     }
+    // Chromium 会在 WM_WINDOWPOSCHANGING 中把同一监视器上的全屏窗口改回单屏大小。
+    // 仅对已确认的全屏窗口跳过预调整通知，保留调整后的尺寸通知与回滚验证。
+    const UINT flags = positionFlags | (scope == WindowScope::Fullscreen ? SWP_NOSENDCHANGING : 0);
     return check(SetWindowPos(window, nullptr, static_cast<int>(left), static_cast<int>(top),
-                              static_cast<int>(right - left), static_cast<int>(bottom - top), positionFlags));
+                              static_cast<int>(right - left), static_cast<int>(bottom - top), flags));
+}
+
+void WindowBackend::setFullscreenPresentation(WindowId id, bool active) {
+    if (const auto found = saved_.find(id); found != saved_.end()) found->second.fullscreenPresentation = active;
+    syncFullscreenForeground();
+}
+
+void WindowBackend::syncFullscreenForeground() {
+    const auto foreground = GetForegroundWindow();
+    const auto id = reinterpret_cast<WindowId>(foreground);
+    const auto found = saved_.find(id);
+    const bool present = found != saved_.end() && found->second.fullscreenPresentation &&
+        identity(foreground) == found->second.current.identity && !IsIconic(foreground) && !IsZoomed(foreground) &&
+        (GetWindowLongPtrW(foreground, GWL_STYLE) & WS_CAPTION) != WS_CAPTION;
+    constexpr UINT flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER |
+                           SWP_NOSENDCHANGING | SWP_ASYNCWINDOWPOS;
+    if (raisedFullscreen_ && (!present || *raisedFullscreen_ != id)) {
+        const auto previous = saved_.find(*raisedFullscreen_);
+        const auto window = handle(*raisedFullscreen_);
+        if (previous != saved_.end() && identity(window) == previous->second.current.identity &&
+            !check(SetWindowPos(window, HWND_NOTOPMOST, 0, 0, 0, 0, flags))) failure("restore fullscreen z-order");
+        raisedFullscreen_.reset();
+    }
+    // 仅在全屏窗处于前台时将它放在任务栏上方。应用原有的置顶状态由应用自己管理。
+    if (present && !raisedFullscreen_ && !(GetWindowLongPtrW(foreground, GWL_EXSTYLE) & WS_EX_TOPMOST)) {
+        if (check(SetWindowPos(foreground, HWND_TOPMOST, 0, 0, 0, 0, flags))) raisedFullscreen_ = id;
+        else failure("raise fullscreen above taskbar");
+    }
 }
 
 bool WindowBackend::restore(WindowId id, bool minimized, bool rollback) {
-    auto& item = saved_.at(id);
+    auto& item = saved_.at(id).current;
     const auto window = handle(id);
     if (identity(window) != item.identity) return false;
     auto placement = item.placement;
@@ -191,7 +236,7 @@ bool WindowBackend::restore(WindowId id, bool minimized, bool rollback) {
 }
 
 bool WindowBackend::restored(WindowId id, bool minimized, bool rollback) {
-    const auto& item = saved_.at(id);
+    const auto& item = saved_.at(id).current;
     const auto window = handle(id);
     WINDOWPLACEMENT current{};
     current.length = sizeof(current);
@@ -203,7 +248,10 @@ bool WindowBackend::restored(WindowId id, bool minimized, bool rollback) {
     return item.systemReposition && !minimized && MonitorFromWindow(window, MONITOR_DEFAULTTONULL);
 }
 
-void WindowBackend::forget(WindowId id) { saved_.erase(id); }
+void WindowBackend::forget(WindowId id) {
+    if (raisedFullscreen_ == id) setFullscreenPresentation(id, false);
+    saved_.erase(id);
+}
 void WindowBackend::failure(const char* action) {
     if (report) report(action, error_);
     error_ = ERROR_SUCCESS;

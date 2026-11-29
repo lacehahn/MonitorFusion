@@ -51,6 +51,10 @@ if(WIN32 AND NOT FUSION_CORE_ONLY)
         add_executable(fusion_display_probe tests/runtime/display_probe.cpp src/platform/win32/display_enumerator.cpp)
         target_compile_definitions(fusion_display_probe PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
         target_link_libraries(fusion_display_probe PRIVATE fusion_core user32 shcore shell32 dwmapi)
+        add_executable(fusion_fullscreen_resize_tests tests/fullscreen_resize_tests.cpp src/platform/win32/window_backend.cpp)
+        target_compile_definitions(fusion_fullscreen_resize_tests PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+        target_link_libraries(fusion_fullscreen_resize_tests PRIVATE fusion_core user32 dwmapi)
+        add_test(NAME fusion_fullscreen_resize_tests COMMAND fusion_fullscreen_resize_tests)
     endif()
     add_executable(MonitorFusion WIN32
         src/main.cpp
