@@ -16,8 +16,8 @@ struct Fake : WindowPort {
     Rect lastResize{};
     bool presentingFullscreen{};
     int captures{}, unmaxes{}, sizes{}, restores{}, forgotten{}, failures{};
-    bool permitted{true}, completed{}, minimized{}, rollback{};
-    std::optional<WindowView> inspect(WindowId) override { return view; }
+    bool permitted{true}, available{true}, completed{}, minimized{}, rollback{};
+    std::optional<WindowView> inspect(WindowId) override { return available ? std::optional(view) : std::nullopt; }
     std::optional<WindowTarget> target(WindowId) override { return area; }
     std::optional<WindowTarget> singleScreenTarget(WindowId) override { return singleArea; }
     std::optional<WindowTarget> fullscreenTarget(WindowId id, const WindowView& window) override {
@@ -227,39 +227,51 @@ int main() {
     playing.view.visible = groupWithTaskbarStrip;
     playerChanged(54);
     expect(playing.presentingFullscreen, "returning foreground fullscreen is presented after verification");
+    playing.available = false;
+    playerChanged(56);
+    player.fullscreenForegroundChanged(2, 57);
+    player.tick(100);
+    expect(player.manages(1) && player.pending() && playing.sizes == 4 && playing.forgotten == 0,
+           "a temporarily hidden window during Esc retains its placement without another resize");
+    playing.available = true;
     playing.view.visible = portraitGroup;
     playing.view.borderless = false;
-    playerChanged(60);
+    playerChanged(110);
+    player.fullscreenForegroundChanged(1, 120);
+    player.tick(200);
+    expect(playing.sizes == 4 && playing.restores == 0 && playing.resumedPlacements == 0,
+           "focus changes and retries leave the browser in charge while it is exiting fullscreen");
+    player.tick(261);
     expect(player.managesCrossScreen(1) && playing.resumedPlacements == 1 && playing.restores == 0 &&
            !playing.presentingFullscreen,
            "leaving video fullscreen keeps the original maximize placement");
     playing.view = {1, nativeFullscreen, false, false, true};
-    playerChanged(70);
+    playerChanged(270);
     expect(playing.sizes == 5 && playing.preservedPlacements == 2, "the next video fullscreen is also detected");
     playing.view.visible = groupWithTaskbarStrip;
-    playerChanged(80);
+    playerChanged(280);
     player.verticalFullscreen = false;
-    player.restoreFullscreen(90);
+    player.restoreFullscreen(290);
     expect(!playing.presentingFullscreen, "disabling fullscreen releases the taskbar immediately");
     playing.completed = true;
     playing.view.visible = nativeFullscreen;
-    playerChanged(100);
+    playerChanged(300);
     expect(player.managesCrossScreen(1) && playing.resumedPlacements == 2 && playing.restores == 1,
            "turning fullscreen off preserves the earlier maximize placement");
     playing.view = {1, portraitGroup, false, false, false};
-    playerChanged(110);
+    playerChanged(310);
     player.verticalFullscreen = true;
     playing.view = {1, nativeFullscreen, false, false, true};
-    playerChanged(120);
-    player.tick(500);
-    player.tick(1700);
+    playerChanged(320);
+    player.tick(700);
+    player.tick(1900);
     expect(playing.rollback && playing.sizes == 7 && playing.restores == 2 &&
            playing.lastResizeScope == WindowScope::Fullscreen, "fullscreen refusal rolls back after one retry");
-    playerChanged(1710);
-    playerChanged(1720);
+    playerChanged(1910);
+    playerChanged(1920);
     expect(player.managesCrossScreen(1) && playing.sizes == 7, "duplicate events after rollback do not retry fullscreen");
     playing.view = {1, portraitGroup, false, false, false};
-    playerChanged(1730);
-    player.restore(1, 1740);
+    playerChanged(1930);
+    player.restore(1, 1940);
     expect(playing.restores == 3, "restore still works after returning to the ordinary window");
 }

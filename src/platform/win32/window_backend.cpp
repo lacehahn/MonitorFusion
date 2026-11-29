@@ -188,6 +188,12 @@ bool WindowBackend::resize(WindowId id, Rect work, WindowScope scope) {
     // Chromium 会在 WM_WINDOWPOSCHANGING 中把同一监视器上的全屏窗口改回单屏大小。
     // 仅对已确认的全屏窗口跳过预调整通知，保留调整后的尺寸通知与回滚验证。
     const UINT flags = positionFlags | (scope == WindowScope::Fullscreen ? SWP_NOSENDCHANGING : 0);
+    if (scope == WindowScope::Fullscreen && (IsZoomed(window) || IsIconic(window) ||
+        (saved_.contains(id) && !IsWindowVisible(window)) ||
+        (GetWindowLongPtrW(window, GWL_STYLE) & WS_CAPTION) == WS_CAPTION)) {
+        error_ = ERROR_OPERATION_ABORTED;
+        return false;
+    }
     return check(SetWindowPos(window, nullptr, static_cast<int>(left), static_cast<int>(top),
                               static_cast<int>(right - left), static_cast<int>(bottom - top), flags));
 }
@@ -210,6 +216,7 @@ void WindowBackend::syncFullscreenForeground() {
         const auto previous = saved_.find(*raisedFullscreen_);
         const auto window = handle(*raisedFullscreen_);
         if (previous != saved_.end() && identity(window) == previous->second.current.identity &&
+            (GetWindowLongPtrW(window, GWL_EXSTYLE) & WS_EX_TOPMOST) &&
             !check(SetWindowPos(window, HWND_NOTOPMOST, 0, 0, 0, 0, flags))) failure("restore fullscreen z-order");
         raisedFullscreen_.reset();
     }

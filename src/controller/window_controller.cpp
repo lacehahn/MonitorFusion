@@ -6,6 +6,8 @@ namespace fusion {
 namespace {
 constexpr std::uint64_t limit = 1500;
 constexpr std::uint64_t settle = 350;
+constexpr std::uint64_t fullscreenExitSettle = 150;
+constexpr std::uint64_t fullscreenReappearLimit = 300;
 }
 
 void WindowController::dismiss(WindowId id) {
@@ -106,17 +108,26 @@ void WindowController::apply(WindowId id, Operation& op, std::uint64_t now) {
     op.deadline = now + limit;
     op.retryAt = now + settle;
     op.retried = false;
-    if (!port_.resize(id, op.target.work, op.target.scope)) {
-        port_.failure("resize request");
-        if (const auto view = port_.inspect(id); view && view->identity == op.origin.identity)
-            requestRestore(id, op, *view, now, true);
-        else dismiss(id);
+    requestResize(id, op, now);
+}
+
+void WindowController::requestResize(WindowId id, Operation& op, std::uint64_t now) {
+    if (port_.resize(id, op.target.work, op.target.scope)) return;
+    const auto view = port_.inspect(id);
+    if (!view && op.target.scope == WindowScope::Fullscreen) { fullscreenUnavailable(id, now); return; }
+    if (!view || view->identity != op.origin.identity) { dismiss(id); return; }
+    if (op.target.scope == WindowScope::Fullscreen && !view->minimized && (!view->borderless || view->zoomed)) {
+        inspectOperation(id, *view, now, false);
+        return;
     }
+    port_.failure("resize request");
+    requestRestore(id, op, *view, now, true);
 }
 
 void WindowController::restore(WindowId id, std::uint64_t now) {
     const auto found = operations_.find(id);
     if (found == operations_.end()) return;
+    if (found->second.phase == Phase::LeavingFullscreen) return;
     const auto view = port_.inspect(id);
     if (!view || view->identity != found->second.origin.identity) { dismiss(id); return; }
     auto& op = found->second;
@@ -152,14 +163,28 @@ void WindowController::restoreMatching(std::uint64_t now, std::optional<WindowSc
 void WindowController::inspectOperation(WindowId id, const WindowView& view, std::uint64_t now, bool timer) {
     auto& op = operations_.at(id);
     if (view.identity != op.origin.identity) { dismiss(id); return; }
+    op.unavailableUntil = 0;
     const bool fullscreen = op.target.scope == WindowScope::Fullscreen;
     if (!view.minimized && !view.borderless) handledFullscreen_.erase(id);
+    if (op.phase == Phase::LeavingFullscreen) {
+        if (now < op.deadline) return;
+        if (!view.minimized && !view.zoomed && view.borderless && view.visible == op.target.work &&
+            op.target.generation == generation) {
+            op.phase = Phase::Fused;
+            return;
+        }
+        port_.completed("fullscreen exit settled", now - op.started);
+        finishFullscreen(id, op, view, false);
+        return;
+    }
     if (fullscreen && !view.minimized && (!view.borderless || view.zoomed ||
         (op.phase == Phase::Fused && view.visible != op.target.work))) {
-        // 退出全屏时应用负责恢复自己的窗口位置和样式。
+        // 浏览器退出全屏分多步恢复样式和位置。先停止重试，等它完成后再撤销我们自己的置顶。
         if (view.zoomed) handledZoom_[id] = view.identity;
         if (view.visible != op.origin.visible || !view.borderless) handledFullscreen_.erase(id);
-        finishFullscreen(id, op, view, false);
+        op.phase = Phase::LeavingFullscreen;
+        op.started = now;
+        op.deadline = now + fullscreenExitSettle;
         return;
     }
     if (op.target.generation != generation && op.phase != Phase::Restoring && op.phase != Phase::Failed) {
@@ -197,7 +222,7 @@ void WindowController::inspectOperation(WindowId id, const WindowView& view, std
             requestRestore(id, op, view, now, true);
         } else if (timer && now >= op.retryAt && !op.retried) {
             op.retried = true;
-            if (!port_.resize(id, op.target.work, op.target.scope)) requestRestore(id, op, view, now, true);
+            requestResize(id, op, now);
         }
         break;
     case Phase::Fused:
@@ -245,16 +270,22 @@ void WindowController::inspectOperation(WindowId id, const WindowView& view, std
             port_.failure("restore timeout");
         }
         break;
-    case Phase::Failed:
+    case Phase::LeavingFullscreen: case Phase::Failed:
         break;
     }
+}
+
+void WindowController::fullscreenUnavailable(WindowId id, std::uint64_t now) {
+    auto& op = operations_.at(id);
+    if (!op.unavailableUntil) op.unavailableUntil = now + fullscreenReappearLimit;
+    else if (now >= op.unavailableUntil) dismiss(id);
 }
 
 void WindowController::fullscreenForegroundChanged(WindowId foreground, std::uint64_t now) {
     // 后台全屏仍是全屏窗口，但要为任务栏让出空间。切回后按同一全屏状态重新铺满。
     std::vector<WindowId> candidates;
     for (const auto& [id, op] : operations_) {
-        if (op.target.scope == WindowScope::Fullscreen && op.target.fullscreenWork &&
+        if (op.target.scope == WindowScope::Fullscreen && op.target.fullscreenWork && !op.unavailableUntil &&
             op.target.generation == generation &&
             (op.phase == Phase::Fused || op.phase == Phase::Resizing || op.phase == Phase::Minimized))
             candidates.push_back(id);
@@ -292,7 +323,10 @@ void WindowController::event(WindowId id, WindowEvent kind, std::uint64_t now) {
     const auto view = port_.inspect(id);
     if (!view) {
         if (const auto found = operations_.find(id); found != operations_.end() &&
-            found->second.target.scope == WindowScope::Fullscreen) dismiss(id);
+            found->second.target.scope == WindowScope::Fullscreen) {
+            fullscreenUnavailable(id, now);
+            return;
+        }
         handledFullscreen_.erase(id);
         return;
     }
@@ -315,21 +349,25 @@ void WindowController::event(WindowId id, WindowEvent kind, std::uint64_t now) {
         begin(id, *view, *target, now);
 }
 
+bool WindowController::needsVerification(const Operation& op) {
+    return op.unavailableUntil || op.phase == Phase::Unmaximizing || op.phase == Phase::Resizing ||
+        op.phase == Phase::Restoring || op.phase == Phase::LeavingFullscreen;
+}
+
 void WindowController::tick(std::uint64_t now) {
     std::vector<WindowId> ids;
     for (const auto& [id, op] : operations_)
-        if (op.phase == Phase::Unmaximizing || op.phase == Phase::Resizing || op.phase == Phase::Restoring)
-            ids.push_back(id);
+        if (needsVerification(op)) ids.push_back(id);
     for (auto id : ids) {
         if (const auto view = port_.inspect(id)) inspectOperation(id, *view, now, true);
+        else if (operations_.at(id).target.scope == WindowScope::Fullscreen) fullscreenUnavailable(id, now);
         else dismiss(id);
     }
 }
 
 bool WindowController::pending() const {
     return std::any_of(operations_.begin(), operations_.end(), [](const auto& entry) {
-        const auto phase = entry.second.phase;
-        return phase == Phase::Unmaximizing || phase == Phase::Resizing || phase == Phase::Restoring;
+        return needsVerification(entry.second);
     });
 }
 } // namespace fusion

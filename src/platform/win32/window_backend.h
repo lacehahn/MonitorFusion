@@ -28,7 +28,6 @@ public:
     bool unmaximize(WindowId id) override;
     bool resize(WindowId id, Rect work, WindowScope scope) override;
     void setFullscreenPresentation(WindowId id, bool active) override;
-    void syncFullscreenForeground();
     bool restore(WindowId id, bool minimized, bool rollback) override;
     bool restored(WindowId id, bool minimized, bool rollback) override;
     void forget(WindowId id) override;
@@ -53,6 +52,7 @@ private:
     DWORD error_{};
     bool eligible(HWND window, WindowScope scope, bool managed = false);
     bool check(BOOL result);
+    void syncFullscreenForeground();
 };
 
 class WinEvents {

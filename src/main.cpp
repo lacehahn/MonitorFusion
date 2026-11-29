@@ -65,6 +65,7 @@ struct AppState {
     bool topologyReady{};
     bool eventsReady{};
     bool motionScheduled{};
+    bool foregroundPending{};
     bool nativeTaskbarTimer{};
     bool preview{}, previewDark{};
     bool hotkeyFuseReady{}, hotkeyRestoreReady{};
@@ -203,7 +204,8 @@ void save(AppState& state) {
 }
 
 void scheduleMotion(AppState& state) {
-    if (!state.motionScheduled && (state.exiting || state.controller.pending() || !state.pendingEvents.empty()))
+    if (!state.motionScheduled && (state.exiting || state.foregroundPending ||
+        state.controller.pending() || !state.pendingEvents.empty()))
         state.motionScheduled = SetTimer(state.window, kMotionTimer, 50, nullptr) != 0;
 }
 
@@ -1080,8 +1082,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
     }
     case WM_ACTIVATE:
         if (LOWORD(wParam) != WA_INACTIVE) {
-            state->backend.syncFullscreenForeground();
-            state->controller.fullscreenForegroundChanged(reinterpret_cast<fusion::WindowId>(hwnd), GetTickCount64());
+            state->foregroundPending = true;
             scheduleMotion(*state);
             rememberRecent(*state, reinterpret_cast<HWND>(lParam));
         }
@@ -1091,9 +1092,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         const auto id = static_cast<fusion::WindowId>(wParam);
         const auto event = static_cast<fusion::WindowEvent>(lParam);
         if (event == fusion::WindowEvent::Foreground) {
-            state->backend.syncFullscreenForeground();
-            state->controller.fullscreenForegroundChanged(reinterpret_cast<fusion::WindowId>(GetForegroundWindow()),
-                GetTickCount64());
+            state->foregroundPending = true;
             rememberRecent(*state, reinterpret_cast<HWND>(id));
         }
         if (event == fusion::WindowEvent::Destroyed && id == state->recentWindow) {
@@ -1118,8 +1117,14 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             const auto events = std::exchange(state->pendingEvents, {});
             state->coalescedEvents += events.size();
             for (const auto id : events) state->controller.event(id, fusion::WindowEvent::Changed, now);
+            const bool checkFullscreenFocus = std::exchange(state->foregroundPending, false) || state->controller.pending();
             state->controller.tick(now);
-            if (!state->controller.pending() || (state->exiting && now >= state->exitDeadline)) {
+            if (checkFullscreenFocus && !state->exiting) {
+                state->controller.fullscreenForegroundChanged(
+                    reinterpret_cast<fusion::WindowId>(GetForegroundWindow()), now);
+            }
+            if ((!state->controller.pending() && state->pendingEvents.empty() && !state->foregroundPending) ||
+                (state->exiting && now >= state->exitDeadline)) {
                 KillTimer(hwnd, kMotionTimer);
                 state->motionScheduled = false;
                 if (state->exiting) DestroyWindow(hwnd);

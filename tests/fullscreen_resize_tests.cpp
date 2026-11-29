@@ -44,10 +44,12 @@ int main() {
                           hasHeight(window, singleHeight);
     const bool requested = backend.resize(id, target, fusion::WindowScope::Fullscreen);
     const bool expanded = hasHeight(window, doubleHeight);
+    const auto restoredStyle = SetWindowLongPtrW(window, GWL_STYLE, WS_CAPTION | WS_THICKFRAME);
+    const bool stopped = restoredStyle && !backend.resize(id, target, fusion::WindowScope::Fullscreen);
     DestroyWindow(window);
-    if (!ordinary || !requested || !expanded || notifiedHeight != doubleHeight) {
-        std::fprintf(stderr, "Resize results: ordinary=%d, fullscreen request=%d, expanded=%d, notified height=%d\n",
-                     ordinary, requested, expanded, notifiedHeight);
+    if (!ordinary || !requested || !expanded || !stopped || notifiedHeight != doubleHeight) {
+        std::fprintf(stderr, "Resize results: ordinary=%d, fullscreen request=%d, expanded=%d, stopped=%d, notified height=%d\n",
+                     ordinary, requested, expanded, stopped, notifiedHeight);
         return 1;
     }
 }

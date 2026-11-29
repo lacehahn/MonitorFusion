@@ -67,7 +67,7 @@ public:
     [[nodiscard]] bool manages(WindowId id) const noexcept { return operations_.contains(id); }
     [[nodiscard]] bool managesCrossScreen(WindowId id) const noexcept;
 private:
-    enum class Phase { Unmaximizing, Resizing, Fused, Minimized, Restoring, Failed };
+    enum class Phase { Unmaximizing, Resizing, Fused, Minimized, Restoring, LeavingFullscreen, Failed };
     struct Operation {
         WindowView origin;
         WindowTarget target;
@@ -80,6 +80,7 @@ private:
         std::uint64_t started{};
         std::optional<WindowTarget> previousTarget;
         Rect fullscreenInsetWork;
+        std::uint64_t unavailableUntil{};
     };
     void restoreMatching(std::uint64_t now, std::optional<WindowScope> scope);
     bool validTarget(const std::optional<WindowTarget>& target) const;
@@ -87,7 +88,10 @@ private:
     void finishFullscreen(WindowId id, Operation& op, const WindowView& view, bool restored);
     void begin(WindowId id, const WindowView& view, WindowTarget target, std::uint64_t now);
     void apply(WindowId id, Operation& op, std::uint64_t now);
+    void requestResize(WindowId id, Operation& op, std::uint64_t now);
     void inspectOperation(WindowId id, const WindowView& view, std::uint64_t now, bool timer);
+    void fullscreenUnavailable(WindowId id, std::uint64_t now);
+    static bool needsVerification(const Operation& op);
     void requestRestore(WindowId id, Operation& op, const WindowView& view, std::uint64_t now, bool rollback);
     void dismiss(WindowId id);
     WindowPort& port_;
