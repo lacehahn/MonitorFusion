@@ -1,4 +1,5 @@
 #include "config/profile.h"
+#include "core/work_area.h"
 
 #include <windows.h>
 #include <shlobj.h>
@@ -36,6 +37,14 @@ MergeTree decode(const json& value, std::set<std::string>& members, unsigned dep
 }
 
 bool keyValid(unsigned key) { return (key >= 'A' && key <= 'Z') || (key >= '0' && key <= '9'); }
+
+int readShare(const json& data, const char* key) {
+    const auto share = data.find(key);
+    if (share == data.end() || !share->is_number_integer()) return 0;
+    const auto percent = share->get<std::int64_t>();
+    return percent >= 0 && percent <= monitorShareMaximum && percent % monitorShareStep == 0
+        ? static_cast<int>(percent) : 0;
+}
 } // namespace
 
 std::filesystem::path profilePath() {
@@ -64,7 +73,9 @@ ProfileLoad loadProfile(const std::filesystem::path& path) {
         profile.enabled = data.value("enabled", true);
         profile.automatic = data.value("automatic", false);
         profile.automaticMaximize = data.value("automaticMaximize", true);
+        profile.minimumMaximizeShare = readShare(data, "minimumMaximizeShare");
         profile.verticalFullscreen = data.value("verticalFullscreen", false);
+        profile.minimumFullscreenShare = readShare(data, "minimumFullscreenShare");
         profile.hiddenNativeTaskbars = data.value("hiddenNativeTaskbars", std::vector<MonitorId>{});
         profile.fuseKey = data.value("fuseKey", static_cast<unsigned>('M'));
         profile.restoreKey = data.value("restoreKey", static_cast<unsigned>('R'));
@@ -98,7 +109,9 @@ bool saveProfile(const std::filesystem::path& path, const Profile& profile) {
         for (const auto& tree : profile.groups) groups.push_back(encode(tree));
         const json data{{"schemaVersion", 1}, {"enabled", profile.enabled}, {"automatic", profile.automatic},
             {"automaticMaximize", profile.automaticMaximize},
+            {"minimumMaximizeShare", profile.minimumMaximizeShare},
             {"verticalFullscreen", profile.verticalFullscreen},
+            {"minimumFullscreenShare", profile.minimumFullscreenShare},
             {"hiddenNativeTaskbars", profile.hiddenNativeTaskbars},
             {"fuseKey", profile.fuseKey}, {"restoreKey", profile.restoreKey},
             {"deny", profile.deny}, {"allow", profile.allow}, {"groups", std::move(groups)}};

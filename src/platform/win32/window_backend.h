@@ -20,10 +20,14 @@ public:
     std::uint64_t resizeRequests{};
 
     std::optional<WindowView> inspect(WindowId id) override;
+    [[nodiscard]] std::optional<Rect> foregroundBounds(HWND window) const;
+    [[nodiscard]] HWND fullscreenInteractionWindow(HWND window) const;
     std::optional<WindowTarget> target(WindowId id) override;
     std::optional<WindowTarget> singleScreenTarget(WindowId id) override;
     std::optional<WindowTarget> fullscreenTarget(WindowId id, const WindowView& view) override;
-    bool capture(WindowId id, bool preservePrevious = false) override;
+    bool isForegroundWindow(WindowId id) override;
+    bool fullscreenPointerInteraction(WindowId id, Rect area) override;
+    bool capture(WindowId id, bool preservePrevious = false, WindowScope scope = WindowScope::CrossScreen) override;
     void resumePreviousPlacement(WindowId id) override;
     bool unmaximize(WindowId id) override;
     bool resize(WindowId id, Rect work, WindowScope scope) override;
@@ -45,14 +49,14 @@ private:
     struct Placements {
         Saved current;
         std::optional<Saved> previous;
-        bool fullscreenPresentation{};
+        bool fullscreen{};
+        bool raisedFullscreen{};
+        bool chromeFullscreen{};
     };
     std::unordered_map<WindowId, Placements> saved_;
-    std::optional<WindowId> raisedFullscreen_;
     DWORD error_{};
     bool eligible(HWND window, WindowScope scope, bool managed = false);
     bool check(BOOL result);
-    void syncFullscreenForeground();
 };
 
 class WinEvents {

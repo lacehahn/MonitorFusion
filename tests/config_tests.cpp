@@ -17,7 +17,9 @@ int main() {
         Profile input;
         input.automatic = true;
         input.automaticMaximize = false;
+        input.minimumMaximizeShare = 15;
         input.verticalFullscreen = true;
+        input.minimumFullscreenShare = 35;
         input.hiddenNativeTaskbars = {"monitor-b"};
         input.deny = {"app.exe"};
         input.groups = {{"", {{"monitor-a"}, {"monitor-b"}}, false}};
@@ -25,7 +27,8 @@ int main() {
         const auto loaded = loadProfile(file);
         require(loaded.status == ProfileStatus::Ok && loaded.profile.automatic &&
                 !loaded.profile.automaticMaximize && !loaded.profile.allowsAutomaticMaximize() &&
-                loaded.profile.verticalFullscreen &&
+                loaded.profile.minimumMaximizeShare == 15 &&
+                loaded.profile.verticalFullscreen && loaded.profile.minimumFullscreenShare == 35 &&
                 loaded.profile.hiddenNativeTaskbars == input.hiddenNativeTaskbars &&
                 loaded.profile.deny == input.deny && !loaded.profile.groups.at(0).enabled &&
                 loaded.profile.groups.at(0).children.at(1).leaf == "monitor-b");
@@ -33,7 +36,12 @@ int main() {
         const auto legacy = loadProfile(file);
         require(legacy.status == ProfileStatus::Ok && legacy.profile.hiddenNativeTaskbars.empty() &&
                 legacy.profile.automaticMaximize && legacy.profile.allowsAutomaticMaximize() &&
-                !legacy.profile.verticalFullscreen);
+                !legacy.profile.verticalFullscreen && legacy.profile.minimumFullscreenShare == 0 &&
+                legacy.profile.minimumMaximizeShare == 0);
+        std::ofstream(file) << R"({"schemaVersion":1,"verticalFullscreen":true,"minimumFullscreenShare":33})";
+        const auto invalidShare = loadProfile(file);
+        require(invalidShare.status == ProfileStatus::Ok && invalidShare.profile.verticalFullscreen &&
+                invalidShare.profile.minimumFullscreenShare == 0);
         Profile paused = legacy.profile;
         paused.automatic = false;
         require(!paused.allowsAutomaticMaximize() && paused.automaticMaximize);

@@ -10,7 +10,9 @@ struct Profile {
     bool enabled{true};
     bool automatic{};
     bool automaticMaximize{true};
+    int minimumMaximizeShare{};
     bool verticalFullscreen{};
+    int minimumFullscreenShare{};
     std::vector<MonitorId> hiddenNativeTaskbars;
     unsigned fuseKey{'M'};
     unsigned restoreKey{'R'};

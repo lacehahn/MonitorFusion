@@ -63,9 +63,10 @@ if(WIN32 AND NOT FUSION_CORE_ONLY)
         src/platform/win32/native_taskbars.cpp
         resources/app.rc
     )
+    set_source_files_properties(resources/app.rc PROPERTIES OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/resources/app.manifest")
     target_include_directories(MonitorFusion PRIVATE src)
     target_compile_definitions(MonitorFusion PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
-    target_link_libraries(MonitorFusion PRIVATE fusion_controller fusion_config user32 gdi32 shell32 dwmapi advapi32 shcore)
+    target_link_libraries(MonitorFusion PRIVATE fusion_controller fusion_config user32 gdi32 shell32 dwmapi advapi32 shcore comctl32)
     target_compile_options(MonitorFusion PRIVATE /utf-8 /W4)
     # app.rc embeds the reviewed asInvoker/PerMonitorV2 manifest exactly once.
     target_link_options(MonitorFusion PRIVATE "/MANIFEST:NO")

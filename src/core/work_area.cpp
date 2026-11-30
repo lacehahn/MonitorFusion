@@ -4,6 +4,22 @@
 
 namespace fusion {
 
+bool exceedsMonitorShare(Rect window, std::span<const Rect> monitors, int percent) noexcept {
+    if (percent == 0) return true;
+    if (!window.valid() || monitors.size() < 2 || percent < 0 || percent > monitorShareMaximum) return false;
+    const auto pixels = [](Rect rect) -> std::uint64_t {
+        return rect.valid() ? static_cast<std::uint64_t>(rect.width()) * rect.height() : 0;
+    };
+    const auto total = pixels(window);
+    // 先除再乘，保留严格大于的整像素边界，同时支持 int32 坐标的完整范围。
+    const auto limit = (total / 100) * percent + (total % 100) * percent / 100;
+    return std::all_of(monitors.begin(), monitors.end(), [&](Rect screen) {
+        const Rect overlap{std::max(window.left, screen.left), std::max(window.top, screen.top),
+                           std::min(window.right, screen.right), std::min(window.bottom, screen.bottom)};
+        return pixels(overlap) > limit;
+    });
+}
+
 std::optional<Rect> releaseTaskbarStrip(Rect bounds, Rect work, Rect hiddenBar) {
     if (!bounds.contains(work) || !bounds.contains(hiddenBar) || !canMerge(work, hiddenBar)) return {};
     if (enclosing(work, hiddenBar) != bounds) return {};

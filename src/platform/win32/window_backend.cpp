@@ -35,6 +35,20 @@ std::wstring wide(const std::string& text) {
     return result;
 }
 
+std::optional<std::wstring> executableName(HWND window) {
+    DWORD pid{};
+    GetWindowThreadProcessId(window, &pid);
+    const std::unique_ptr<void, decltype(&CloseHandle)> process(
+        OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid), CloseHandle);
+    if (!process) return {};
+    std::wstring path(32768, L'\0');
+    DWORD length = static_cast<DWORD>(path.size());
+    if (!QueryFullProcessImageNameW(process.get(), 0, path.data(), &length)) return {};
+    path.resize(length);
+    const auto slash = path.find_last_of(L"\\/");
+    return path.substr(slash == std::wstring::npos ? 0 : slash + 1);
+}
+
 void CALLBACK winEvent(HWINEVENTHOOK, DWORD event, HWND window, LONG object, LONG child, DWORD, DWORD) {
     if (!eventReceiver || !window || child != CHILDID_SELF) return;
     if (event >= EVENT_OBJECT_CREATE && object != OBJID_WINDOW) return;
@@ -48,7 +62,33 @@ void CALLBACK winEvent(HWINEVENTHOOK, DWORD event, HWND window, LONG object, LON
 } // namespace
 
 WindowBackend::~WindowBackend() {
-    if (raisedFullscreen_) setFullscreenPresentation(*raisedFullscreen_, false);
+    for (const auto& [id, placements] : saved_)
+        if (placements.raisedFullscreen) setFullscreenPresentation(id, false);
+}
+
+std::optional<Rect> WindowBackend::foregroundBounds(HWND window) const {
+    RECT bounds{};
+    if (!window || !IsWindowVisible(window) || IsIconic(window) || !GetWindowRect(window, &bounds)) return {};
+    const auto visible = visibleRect(window, rect(bounds));
+    return visible.valid() ? std::optional(visible) : std::nullopt;
+}
+
+HWND WindowBackend::fullscreenInteractionWindow(HWND window) const {
+    if (!window) return nullptr;
+    const auto root = GetAncestor(window, GA_ROOT);
+    if (!root) return window;
+    const auto style = GetWindowLongPtrW(root, GWL_STYLE);
+    const auto extended = GetWindowLongPtrW(root, GWL_EXSTYLE);
+    const auto owner = GetWindow(root, GW_OWNER);
+    if (!owner || !(style & WS_POPUP) || (style & WS_CAPTION) == WS_CAPTION ||
+        (extended & WS_EX_DLGMODALFRAME)) return root;
+    const auto found = saved_.find(reinterpret_cast<WindowId>(owner));
+    if (found == saved_.end() || !found->second.fullscreen || identity(owner) != found->second.current.identity)
+        return root;
+    DWORD popupPid{}, ownerPid{};
+    GetWindowThreadProcessId(root, &popupPid);
+    GetWindowThreadProcessId(owner, &ownerPid);
+    return popupPid && popupPid == ownerPid ? owner : root;
 }
 
 std::optional<WindowView> WindowBackend::inspect(WindowId id) {
@@ -60,7 +100,7 @@ std::optional<WindowView> WindowBackend::inspect(WindowId id) {
     const bool zoomed = IsZoomed(window) != FALSE;
     const bool minimized = IsIconic(window) != FALSE;
     const bool borderless = !zoomed && (GetWindowLongPtrW(window, GWL_STYLE) & WS_CAPTION) != WS_CAPTION;
-    return WindowView{tag, !zoomed && !minimized && (borderless || saved_.contains(id)) ?
+    return WindowView{tag, !zoomed && !minimized ?
         visibleRect(window, rect(screen)) : rect(screen), zoomed, minimized, borderless};
 }
 
@@ -90,21 +130,12 @@ bool WindowBackend::eligible(HWND window, WindowScope scope, bool managed) {
             visibleRect(window, rect(screen)).contains(rect(monitor.rcMonitor))) return false;
     }
     if (!profile || (profile->allow.empty() && profile->deny.empty())) return true;
-    DWORD pid{};
-    GetWindowThreadProcessId(window, &pid);
-    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-    if (!process) return false;
-    const std::unique_ptr<void, decltype(&CloseHandle)> owner(process, CloseHandle);
-    std::wstring path(32768, L'\0');
-    DWORD length = static_cast<DWORD>(path.size());
-    if (!QueryFullProcessImageNameW(process, 0, path.data(), &length)) return false;
-    path.resize(length);
-    const auto slash = path.find_last_of(L"\\/");
-    const auto base = path.substr(slash == std::wstring::npos ? 0 : slash + 1);
+    const auto base = executableName(window);
+    if (!base) return false;
     const auto includes = [&](const auto& list) {
         return std::any_of(list.begin(), list.end(), [&](const auto& item) {
             const auto expected = wide(item);
-            return CompareStringOrdinal(base.c_str(), -1, expected.c_str(), -1, TRUE) == CSTR_EQUAL;
+            return CompareStringOrdinal(base->c_str(), -1, expected.c_str(), -1, TRUE) == CSTR_EQUAL;
         });
     };
     return !includes(profile->deny) && (profile->allow.empty() || includes(profile->allow));
@@ -125,7 +156,7 @@ std::optional<WindowTarget> WindowBackend::singleScreenTarget(WindowId id) {
 
 std::optional<WindowTarget> WindowBackend::fullscreenTarget(WindowId id, const WindowView& view) {
     const auto window = handle(id);
-    if (!resolve || window != GetForegroundWindow()) return {};
+    if (!resolve || !isForegroundWindow(id)) return {};
     const auto monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONULL);
     auto target = resolve(monitor);
     if (!target || !target->verticallyStacked) return {};
@@ -137,12 +168,29 @@ std::optional<WindowTarget> WindowBackend::fullscreenTarget(WindowId id, const W
     return target;
 }
 
+bool WindowBackend::isForegroundWindow(WindowId id) {
+    return handle(id) == fullscreenInteractionWindow(GetForegroundWindow());
+}
+
+bool WindowBackend::fullscreenPointerInteraction(WindowId id, Rect area) {
+    const auto found = saved_.find(id);
+    if (found == saved_.end() || !found->second.chromeFullscreen) return false;
+    POINT pointer{};
+    if (!GetCursorPos(&pointer) || pointer.x < area.left || pointer.x >= area.right ||
+        pointer.y < area.top || pointer.y >= area.bottom) return false;
+    if (GetAsyncKeyState(GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON) < 0) return true;
+    // WinEvent 可能在鼠标已松开后到达。底部控件附近仍按交互处理。
+    constexpr int controlAreaDip = 96;
+    const int dpi = static_cast<int>(GetDpiForWindow(handle(id)));
+    return static_cast<std::int64_t>(area.bottom) - pointer.y <= MulDiv(controlAreaDip, dpi ? dpi : 96, 96);
+}
+
 bool WindowBackend::check(BOOL result) {
     error_ = result ? ERROR_SUCCESS : GetLastError();
     return result != FALSE;
 }
 
-bool WindowBackend::capture(WindowId id, bool preservePrevious) {
+bool WindowBackend::capture(WindowId id, bool preservePrevious, WindowScope scope) {
     if (preservePrevious && !saved_.contains(id)) return false;
     const auto window = handle(id);
     Saved item;
@@ -155,6 +203,9 @@ bool WindowBackend::capture(WindowId id, bool preservePrevious) {
     auto& placements = saved_[id];
     if (preservePrevious) placements.previous = placements.current;
     else placements.previous.reset();
+    placements.fullscreen = scope == WindowScope::Fullscreen;
+    const auto base = placements.fullscreen ? executableName(window) : std::nullopt;
+    placements.chromeFullscreen = base && CompareStringOrdinal(base->c_str(), -1, L"chrome.exe", -1, TRUE) == CSTR_EQUAL;
     placements.current = item;
     return true;
 }
@@ -163,6 +214,8 @@ void WindowBackend::resumePreviousPlacement(WindowId id) {
     auto& placements = saved_.at(id);
     placements.current = *placements.previous;
     placements.previous.reset();
+    placements.fullscreen = false;
+    placements.chromeFullscreen = false;
 }
 
 bool WindowBackend::unmaximize(WindowId id) {
@@ -199,30 +252,23 @@ bool WindowBackend::resize(WindowId id, Rect work, WindowScope scope) {
 }
 
 void WindowBackend::setFullscreenPresentation(WindowId id, bool active) {
-    if (const auto found = saved_.find(id); found != saved_.end()) found->second.fullscreenPresentation = active;
-    syncFullscreenForeground();
-}
-
-void WindowBackend::syncFullscreenForeground() {
-    const auto foreground = GetForegroundWindow();
-    const auto id = reinterpret_cast<WindowId>(foreground);
     const auto found = saved_.find(id);
-    const bool present = found != saved_.end() && found->second.fullscreenPresentation &&
-        identity(foreground) == found->second.current.identity && !IsIconic(foreground) && !IsZoomed(foreground) &&
-        (GetWindowLongPtrW(foreground, GWL_STYLE) & WS_CAPTION) != WS_CAPTION;
+    if (found == saved_.end()) return;
+    auto& placements = found->second;
+    const auto window = handle(id);
+    if (identity(window) != placements.current.identity) return;
     constexpr UINT flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER |
                            SWP_NOSENDCHANGING | SWP_ASYNCWINDOWPOS;
-    if (raisedFullscreen_ && (!present || *raisedFullscreen_ != id)) {
-        const auto previous = saved_.find(*raisedFullscreen_);
-        const auto window = handle(*raisedFullscreen_);
-        if (previous != saved_.end() && identity(window) == previous->second.current.identity &&
-            (GetWindowLongPtrW(window, GWL_EXSTYLE) & WS_EX_TOPMOST) &&
-            !check(SetWindowPos(window, HWND_NOTOPMOST, 0, 0, 0, 0, flags))) failure("restore fullscreen z-order");
-        raisedFullscreen_.reset();
-    }
-    // 仅在全屏窗处于前台时将它放在任务栏上方。应用原有的置顶状态由应用自己管理。
-    if (present && !raisedFullscreen_ && !(GetWindowLongPtrW(foreground, GWL_EXSTYLE) & WS_EX_TOPMOST)) {
-        if (check(SetWindowPos(foreground, HWND_TOPMOST, 0, 0, 0, 0, flags))) raisedFullscreen_ = id;
+    const bool topmost = (GetWindowLongPtrW(window, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+    if (!active && placements.raisedFullscreen) {
+        if (topmost && !check(SetWindowPos(window, HWND_NOTOPMOST, 0, 0, 0, 0, flags))) {
+            failure("restore fullscreen z-order");
+            return;
+        }
+        placements.raisedFullscreen = false;
+    } else if (active && !topmost && IsWindowVisible(window) && !IsIconic(window) && !IsZoomed(window) &&
+               (GetWindowLongPtrW(window, GWL_STYLE) & WS_CAPTION) != WS_CAPTION) {
+        if (check(SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0, flags))) placements.raisedFullscreen = true;
         else failure("raise fullscreen above taskbar");
     }
 }
@@ -256,7 +302,7 @@ bool WindowBackend::restored(WindowId id, bool minimized, bool rollback) {
 }
 
 void WindowBackend::forget(WindowId id) {
-    if (raisedFullscreen_ == id) setFullscreenPresentation(id, false);
+    setFullscreenPresentation(id, false);
     saved_.erase(id);
 }
 void WindowBackend::failure(const char* action) {

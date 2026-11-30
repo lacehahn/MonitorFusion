@@ -3,6 +3,7 @@
 #include "core/geometry.h"
 
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <unordered_map>
 #include <unordered_set>
@@ -25,6 +26,7 @@ struct WindowTarget {
     WindowScope scope{WindowScope::CrossScreen};
     bool verticallyStacked{};
     std::optional<Rect> fullscreenWork;
+    std::shared_ptr<const std::vector<Rect>> monitorBounds;
 };
 enum class WindowEvent { Changed, Destroyed, MoveStart, MoveEnd, Foreground };
 
@@ -35,7 +37,9 @@ public:
     virtual std::optional<WindowTarget> target(WindowId id) = 0;
     virtual std::optional<WindowTarget> singleScreenTarget(WindowId) { return {}; }
     virtual std::optional<WindowTarget> fullscreenTarget(WindowId, const WindowView&) { return {}; }
-    virtual bool capture(WindowId id, bool preservePrevious = false) = 0;
+    virtual bool isForegroundWindow(WindowId) { return true; }
+    virtual bool fullscreenPointerInteraction(WindowId, Rect) { return false; }
+    virtual bool capture(WindowId id, bool preservePrevious = false, WindowScope scope = WindowScope::CrossScreen) = 0;
     virtual void resumePreviousPlacement(WindowId) {}
     virtual bool unmaximize(WindowId id) = 0;
     virtual bool resize(WindowId id, Rect work, WindowScope scope) = 0;
@@ -51,9 +55,12 @@ class WindowController {
 public:
     explicit WindowController(WindowPort& port) : port_(port) {}
     bool automatic{};
+    int minimumMaximizeShare{};
     bool verticalFullscreen{};
+    int minimumFullscreenShare{};
     std::uint64_t generation{};
     void seed(WindowId id);
+    void observeWindowSource(WindowId id);
     void toggle(WindowId id, std::uint64_t now);
     void fuse(WindowId id, std::uint64_t now);
     void restore(WindowId id, std::uint64_t now);
@@ -61,9 +68,11 @@ public:
     void restoreCrossScreen(std::uint64_t now);
     void restoreFullscreen(std::uint64_t now);
     void event(WindowId id, WindowEvent kind, std::uint64_t now);
-    void fullscreenForegroundChanged(WindowId foreground, std::uint64_t now);
+    void fullscreenForegroundChanged(WindowId foreground, std::uint64_t now, std::optional<Rect> bounds = {});
     void tick(std::uint64_t now);
     [[nodiscard]] bool pending() const;
+    [[nodiscard]] bool tracksFullscreen(WindowId id) const noexcept;
+    [[nodiscard]] bool fastFullscreenCheck() const;
     [[nodiscard]] bool manages(WindowId id) const noexcept { return operations_.contains(id); }
     [[nodiscard]] bool managesCrossScreen(WindowId id) const noexcept;
 private:
@@ -81,16 +90,24 @@ private:
         std::optional<WindowTarget> previousTarget;
         Rect fullscreenInsetWork;
         std::uint64_t unavailableUntil{};
+        std::uint64_t fullscreenRecoveryStart{};
+        unsigned fullscreenRecoveries{};
+        bool nativeFullscreenEnded{};
+        bool fastFullscreenRecovery{};
+        bool recoveringFullscreenBounds{};
     };
     void restoreMatching(std::uint64_t now, std::optional<WindowScope> scope);
     bool validTarget(const std::optional<WindowTarget>& target) const;
-    std::optional<WindowTarget> detectFullscreen(WindowId id, const WindowView& view, const WindowTarget& fused);
+    void rememberWindowSource(WindowId id, const WindowView& view);
+    void tryFullscreen(WindowId id, const WindowView& view, std::uint64_t now, Operation* existing = nullptr);
     void finishFullscreen(WindowId id, Operation& op, const WindowView& view, bool restored);
     void begin(WindowId id, const WindowView& view, WindowTarget target, std::uint64_t now);
     void apply(WindowId id, Operation& op, std::uint64_t now);
     void requestResize(WindowId id, Operation& op, std::uint64_t now);
     void inspectOperation(WindowId id, const WindowView& view, std::uint64_t now, bool timer);
     void fullscreenUnavailable(WindowId id, std::uint64_t now);
+    bool recoverFullscreenBounds(WindowId id, Operation& op, std::uint64_t now);
+    bool matchesNativeFullscreen(WindowId id, const Operation& op, const WindowView& view);
     static bool needsVerification(const Operation& op);
     void requestRestore(WindowId id, Operation& op, const WindowView& view, std::uint64_t now, bool rollback);
     void dismiss(WindowId id);
@@ -98,6 +115,12 @@ private:
     std::unordered_map<WindowId, Operation> operations_;
     std::unordered_map<WindowId, std::uint64_t> handledZoom_;
     std::unordered_map<WindowId, WindowView> handledFullscreen_;
+    struct WindowSource {
+        WindowId id;
+        WindowView view;
+        std::uint64_t generation;
+    };
+    std::optional<WindowSource> fullscreenSource_, maximizeSource_;
     std::unordered_set<WindowId> moving_;
 };
 } // namespace fusion

@@ -146,6 +146,23 @@ static void fullscreenLayoutTests() {
     expect(stack({0, 0, 2560, 1080}, {0, 1080, 2560, 2160}), "a wide layout can still be a vertical stack");
     expect(!stack({0, 0, 1080, 2560}, {1080, 0, 2160, 2560}), "tall horizontal pair stays on one screen");
 
+    GroupModel mixed;
+    mixed.monitors = {
+        {"a", "A", {-800, -700, 0, 0}, {-800, -700, 0, 0}},
+        {"b", "B", {-800, 0, 0, 340}, {-800, 0, 0, 300}},
+    };
+    mixed.resetToSingletons();
+    expect(mixed.mergeGroups("group-a", "group-b"), "mixed-height vertical group");
+    const auto work = fusion::computeGroupWorkArea(mixed.groups.back(), mixed).area;
+    const Rect screens[]{mixed.monitors[0].bounds, mixed.monitors[1].bounds};
+    expect(fusion::exceedsMonitorShare(work, screens, 25) && !fusion::exceedsMonitorShare(work, screens, 30),
+           "the smaller share of the pre-fullscreen work area is exactly thirty percent");
+    expect(fusion::exceedsMonitorShare({-600, -150, -100, 150}, screens, 45) &&
+           !fusion::exceedsMonitorShare({-600, -150, -100, 150}, screens, 50),
+           "an ordinary narrow window with an exact 50/50 split passes at forty-five percent");
+    expect(!fusion::exceedsMonitorShare({-1200, -150, -400, 150}, screens, 25),
+           "off-screen content still counts toward the whole window denominator");
+
     GroupModel grid;
     grid.monitors = {
         {"a", "A", {0, 0, 1080, 1440}, {0, 0, 1080, 1440}},

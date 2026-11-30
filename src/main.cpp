@@ -5,6 +5,7 @@
 #include <windowsx.h>
 #include <shellapi.h>
 #include <dwmapi.h>
+#include <commctrl.h>
 
 #include "core/work_area.h"
 #include "platform/win32/display_enumerator.h"
@@ -47,6 +48,9 @@ constexpr int kFuseRecent = 1021;
 constexpr int kRestoreRecent = 1022;
 constexpr int kAutomaticMaximize = 1023;
 constexpr int kVerticalFullscreen = 1024;
+constexpr int kFullscreenShare = 1025;
+constexpr int kMaximizeShare = 1026;
+bool isShareSlider(int id) { return id == kMaximizeShare || id == kFullscreenShare; }
 constexpr UINT kFirstNativeMonitor = 3000;
 constexpr int kHotkeyFuse = 2001;
 constexpr int kHotkeyRestore = 2002;
@@ -64,7 +68,7 @@ struct AppState {
     bool suspended{};
     bool topologyReady{};
     bool eventsReady{};
-    bool motionScheduled{};
+    UINT motionInterval{};
     bool foregroundPending{};
     bool nativeTaskbarTimer{};
     bool preview{}, previewDark{};
@@ -145,14 +149,16 @@ void positionControls(AppState& state) {
     const int x = regions.inspector.left + p(18);
     const int w = regions.inspector.right - regions.inspector.left - p(36);
     const int y = regions.inspector.top;
-    put(kMerge, x, y + p(183), (w - p(8)) / 2, p(36));
-    put(kSplit, x + (w + p(8)) / 2, y + p(183), (w - p(8)) / 2, p(36));
-    put(kNativeMenu, x, y + p(270), w, p(36));
-    put(kAutomatic, x, y + p(322), w, p(36));
-    put(kAutomaticMaximize, x, y + p(366), w, p(36));
-    put(kVerticalFullscreen, x, y + p(410), w, p(36));
-    put(kFuseRecent, x, y + p(456), (w - p(8)) / 2, p(34));
-    put(kRestoreRecent, x + (w + p(8)) / 2, y + p(456), (w - p(8)) / 2, p(34));
+    put(kMerge, x, y + p(174), (w - p(8)) / 2, p(32));
+    put(kSplit, x + (w + p(8)) / 2, y + p(174), (w - p(8)) / 2, p(32));
+    put(kNativeMenu, x, y + p(236), w, p(32));
+    put(kAutomatic, x, y + p(274), w, p(32));
+    put(kAutomaticMaximize, x, y + p(312), w, p(32));
+    put(kMaximizeShare, x, y + p(368), w, p(27));
+    put(kVerticalFullscreen, x, y + p(402), w, p(32));
+    put(kFullscreenShare, x, y + p(458), w, p(27));
+    put(kFuseRecent, x, y + p(494), (w - p(8)) / 2, p(32));
+    put(kRestoreRecent, x + (w + p(8)) / 2, y + p(494), (w - p(8)) / 2, p(32));
     put(kStatus, p(38), std::max(0, static_cast<int>(client.bottom) - p(49)),
         std::max(0, static_cast<int>(client.right) - p(76)), p(32));
 }
@@ -204,9 +210,10 @@ void save(AppState& state) {
 }
 
 void scheduleMotion(AppState& state) {
-    if (!state.motionScheduled && (state.exiting || state.foregroundPending ||
-        state.controller.pending() || !state.pendingEvents.empty()))
-        state.motionScheduled = SetTimer(state.window, kMotionTimer, 50, nullptr) != 0;
+    if (!state.exiting && !state.foregroundPending && !state.controller.pending() && state.pendingEvents.empty()) return;
+    const UINT interval = state.controller.fastFullscreenCheck() ? 15 : 50;
+    if (state.motionInterval != interval && SetTimer(state.window, kMotionTimer, interval, nullptr))
+        state.motionInterval = interval;
 }
 
 void rebuildTargets(AppState& state);
@@ -263,7 +270,9 @@ void rebuildTargets(AppState& state) {
     state.controller.generation = model.generation;
     const bool usable = state.profile.enabled && state.topologyReady && !state.suspended && !state.exiting;
     state.controller.automatic = usable && state.eventsReady && state.profile.allowsAutomaticMaximize();
+    state.controller.minimumMaximizeShare = state.profile.minimumMaximizeShare;
     state.controller.verticalFullscreen = usable && state.eventsReady && state.profile.verticalFullscreen;
+    state.controller.minimumFullscreenShare = state.profile.minimumFullscreenShare;
     APPBARDATA bar{};
     bar.cbSize = sizeof(bar);
     if (!state.topologyReady || state.suspended || state.exiting ||
@@ -291,6 +300,9 @@ void rebuildTargets(AppState& state) {
         if (!area.valid()) continue;
         group.workArea = area.area;
         const bool verticallyStacked = fusion::isVerticalStack(group, model);
+        auto bounds = std::make_shared<std::vector<fusion::Rect>>();
+        bounds->reserve(group.members.size());
+        for (const auto& id : group.members) bounds->push_back(model.monitor(id)->bounds);
         std::optional<fusion::Rect> fullscreenWork;
         if (verticallyStacked && !fullscreenAreas.empty()) {
             const auto full = fusion::computeGroupWorkArea(group, fullscreenModel);
@@ -301,10 +313,12 @@ void rebuildTargets(AppState& state) {
             if (monitor && monitor->stableIdentity) {
                 const auto handle = MonitorFromPoint({monitor->bounds.left, monitor->bounds.top}, MONITOR_DEFAULTTONULL);
                 if (handle) state.targets.emplace(handle, fusion::WindowTarget{
-                    area.area, model.generation, fusion::WindowScope::CrossScreen, verticallyStacked, fullscreenWork});
+                    area.area, model.generation, fusion::WindowScope::CrossScreen, verticallyStacked,
+                    fullscreenWork, bounds});
             }
         }
     }
+    state.controller.observeWindowSource(reinterpret_cast<fusion::WindowId>(GetForegroundWindow()));
 }
 
 fusion::WorkAreaResult prospectiveWorkArea(const fusion::GroupNode& first, const fusion::GroupNode& second,
@@ -441,6 +455,32 @@ void drawButton(AppState& state, const DRAWITEMSTRUCT& item) {
     fusion::ui::label(item.hDC, rect, label, state.font, text, DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_END_ELLIPSIS);
 }
 
+LRESULT drawShareSlider(const AppState& state, const NMCUSTOMDRAW& item) {
+    if (state.colors.contrast) return CDRF_DODEFAULT;
+    if (item.dwDrawStage == CDDS_PREPAINT) return CDRF_NOTIFYITEMDRAW;
+    if (item.dwDrawStage != CDDS_ITEMPREPAINT) return CDRF_DODEFAULT;
+    const auto slider = item.hdr.hwndFrom;
+    const auto& c = state.colors;
+    const bool enabled = IsWindowEnabled(slider) != FALSE;
+    const auto accent = enabled ? c.accentFill : c.border;
+    RECT thumb{};
+    SendMessageW(slider, TBM_GETTHUMBRECT, 0, reinterpret_cast<LPARAM>(&thumb));
+    const auto middle = (thumb.top + thumb.bottom) / 2;
+    const auto center = (thumb.left + thumb.right) / 2;
+    if (item.dwItemSpec == TBCD_CHANNEL) {
+        const auto half = px(state, 2);
+        RECT track{item.rc.left, middle - half, item.rc.right, middle + half};
+        fusion::ui::rounded(item.hdc, track, half, c.border, c.border);
+        track.right = center;
+        fusion::ui::rounded(item.hdc, track, half, accent, accent);
+    } else if (item.dwItemSpec == TBCD_THUMB) {
+        const auto radius = px(state, 8);
+        fusion::ui::rounded(item.hdc, {center - radius, middle - radius, center + radius, middle + radius},
+                           radius, accent, c.panel, px(state, 2));
+    } else return CDRF_DODEFAULT;
+    return CDRF_SKIPDEFAULT;
+}
+
 void drawWorkspace(AppState& state, HDC dc, RECT client) {
     using namespace fusion::ui;
     const auto& c = state.colors;
@@ -546,13 +586,23 @@ void drawWorkspace(AppState& state, HDC dc, RECT client) {
         text(x, y + p(62), w, p(27), L"尚未选择", state.section, c.text);
         text(x, y + p(100), w, p(48), L"选中一个显示器或合并组，即可查看尺寸和可用工作区。", state.font, c.muted, DT_WORDBREAK);
     }
-    line(dc, {x, y + p(235)}, {x + w, y + p(235)}, c.border);
-    text(x, y + p(243), w, p(20), L"窗口与任务栏", state.detail, c.muted);
+    line(dc, {x, y + p(208)}, {x + w, y + p(208)}, c.border);
+    text(x, y + p(212), w, p(20), L"窗口与任务栏", state.detail, c.muted);
+    const auto drawShare = [&](int id, int offset) {
+        const auto slider = GetDlgItem(state.window, id);
+        const auto percentage = SendMessageW(slider, TBM_GETPOS, 0, 0) * fusion::monitorShareStep;
+        const auto shareLabel = percentage ? std::to_wstring(percentage) + L"%" : L"0% · 始终触发";
+        text(x, y + p(offset), w, p(20), L"最小单屏占比", state.detail, c.muted);
+        text(x, y + p(offset), w, p(20), shareLabel, state.detail, IsWindowEnabled(slider) ? c.text : c.muted,
+             DT_SINGLELINE | DT_RIGHT | DT_VCENTER);
+    };
+    drawShare(kMaximizeShare, 348);
+    drawShare(kFullscreenShare, 438);
     const auto shortcutLabel = !state.preview && (!state.hotkeyFuseReady || !state.hotkeyRestoreReady)
         ? L"快捷键冲突，可在「选项」修改"
         : L"键盘  Ctrl+Alt+" + std::wstring(1, static_cast<wchar_t>(state.profile.fuseKey)) +
           L" / Ctrl+Alt+" + std::wstring(1, static_cast<wchar_t>(state.profile.restoreKey));
-    text(x, y + p(494), w, p(20), shortcutLabel, state.detail, c.muted);
+    text(x, y + p(530), w, p(20), shortcutLabel, state.detail, c.muted);
     RECT status{p(24), client.bottom - p(49), client.right - p(24), client.bottom - p(17)};
     rounded(dc, status, p(7), c.canvas, c.border);
 }
@@ -678,7 +728,7 @@ void showOptions(AppState& state, POINT point, bool taskbarsOnly = false) {
             (state.profile.enabled && state.profile.automatic ? 0 : MF_GRAYED),
             kAutomaticMaximize, L"自动跨屏最大化");
         AppendMenuW(menu, MF_STRING | (state.profile.verticalFullscreen ? MF_CHECKED : 0) |
-            (state.profile.enabled ? 0 : MF_GRAYED), kVerticalFullscreen, L"竖向跨屏全屏");
+            (state.profile.enabled ? 0 : MF_GRAYED), kVerticalFullscreen, L"竖向跨屏视频全屏");
     }
     std::vector<fusion::MonitorId> nativeChoices;
     if (const auto nativeMenu = taskbarsOnly ? menu : CreatePopupMenu()) {
@@ -777,10 +827,16 @@ void updateModeButton(AppState& state) {
         ? L"自动跨屏最大化 · 已暂停"
         : state.profile.automaticMaximize ? L"自动跨屏最大化 · 已开启" : L"自动跨屏最大化 · 已关闭");
     EnableWindow(maximize, state.profile.enabled && state.profile.automatic);
+    const auto maximizeSlider = GetDlgItem(state.window, kMaximizeShare);
+    SendMessageW(maximizeSlider, TBM_SETPOS, TRUE, state.profile.minimumMaximizeShare / fusion::monitorShareStep);
+    EnableWindow(maximizeSlider, state.profile.allowsAutomaticMaximize());
     const auto fullscreen = GetDlgItem(state.window, kVerticalFullscreen);
-    SetWindowTextW(fullscreen, !state.profile.enabled ? L"竖向跨屏全屏 · 已暂停" :
-        state.profile.verticalFullscreen ? L"竖向跨屏全屏 · 已开启" : L"竖向跨屏全屏 · 已关闭");
+    SetWindowTextW(fullscreen, !state.profile.enabled ? L"竖向跨屏视频全屏 · 已暂停" :
+        state.profile.verticalFullscreen ? L"竖向跨屏视频全屏 · 已开启" : L"竖向跨屏视频全屏 · 已关闭");
     EnableWindow(fullscreen, state.profile.enabled);
+    const auto slider = GetDlgItem(state.window, kFullscreenShare);
+    SendMessageW(slider, TBM_SETPOS, TRUE, state.profile.minimumFullscreenShare / fusion::monitorShareStep);
+    EnableWindow(slider, state.profile.enabled && state.profile.verticalFullscreen);
     EnableWindow(GetDlgItem(state.window, kFuseRecent), state.profile.enabled);
     InvalidateRect(state.window, nullptr, FALSE);
 }
@@ -937,12 +993,23 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             {kSelectDisplay, L"选择显示器"}, {kMerge, L"合并"}, {kSplit, L"拆分"},
             {kNativeMenu, L"原生副屏任务栏"}, {kAutomatic, L"自动跨屏"},
             {kAutomaticMaximize, L"自动跨屏最大化"},
-            {kVerticalFullscreen, L"竖向跨屏全屏"},
+            {kVerticalFullscreen, L"竖向跨屏视频全屏"},
             {kFuseRecent, L"跨屏最近窗口"}, {kRestoreRecent, L"恢复最近窗口"}
         };
-        for (const auto& button : buttons)
+        for (const auto& button : buttons) {
             CreateWindowW(L"BUTTON", button.label, WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
                 0, 0, 0, 0, hwnd, controlId(button.id), nullptr, nullptr);
+            if (button.id == kVerticalFullscreen || button.id == kAutomaticMaximize) {
+                const bool maximize = button.id == kAutomaticMaximize;
+                const auto slider = CreateWindowW(TRACKBAR_CLASSW, maximize ? L"最大化最小单屏占比（每档 5%）"
+                    : L"视频全屏最小单屏占比（每档 5%）",
+                    WS_CHILD | WS_VISIBLE | WS_TABSTOP | TBS_NOTICKS, 0, 0, 0, 0,
+                    hwnd, controlId(maximize ? kMaximizeShare : kFullscreenShare), nullptr, nullptr);
+                if (!slider) return -1;
+                SendMessageW(slider, TBM_SETRANGEMAX, TRUE, fusion::monitorShareMaximum / fusion::monitorShareStep);
+                SendMessageW(slider, TBM_SETPAGESIZE, 0, 1);
+            }
+        }
         layout(*state, GetDpiForWindow(hwnd));
         state->backend.profile = &state->profile;
         state->backend.resolve = [state](HMONITOR monitor) -> std::optional<fusion::WindowTarget> {
@@ -1040,8 +1107,8 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             rebuildTargets(*state);
             scheduleMotion(*state);
             updateModeButton(*state);
-            setStatus(*state, enabled ? L"竖向跨屏全屏已开启，请先跨屏最大化目标窗口，再进入应用全屏。" :
-                L"竖向跨屏全屏已关闭。");
+            setStatus(*state, enabled ? L"竖向跨屏视频全屏已开启。将窗口移到上下两屏，再进入播放器全屏。" :
+                L"竖向跨屏视频全屏已关闭。");
             save(*state);
         } else if (command == kFuseRecent || command == kRestoreRecent) {
             recentAction(*state, command == kRestoreRecent);
@@ -1065,6 +1132,25 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             if (!state->preview) hotkeys(*state);
         }
         break;
+    }
+    case WM_HSCROLL: {
+        const auto slider = reinterpret_cast<HWND>(lParam);
+        const auto id = slider ? GetDlgCtrlID(slider) : 0;
+        if (!isShareSlider(id) || state->exiting) break;
+        InvalidateRect(hwnd, nullptr, FALSE);
+        if (LOWORD(wParam) == TB_THUMBTRACK) return 0;
+        const auto percent = static_cast<int>(SendMessageW(slider, TBM_GETPOS, 0, 0)) * fusion::monitorShareStep;
+        const bool maximize = id == kMaximizeShare;
+        auto& saved = maximize ? state->profile.minimumMaximizeShare : state->profile.minimumFullscreenShare;
+        auto& active = maximize ? state->controller.minimumMaximizeShare : state->controller.minimumFullscreenShare;
+        if (percent != saved) {
+            saved = active = percent;
+            const std::wstring action = maximize ? L"下一次自动跨屏最大化" : L"下一次进入全屏";
+            setStatus(*state, percent ? action + L"时，每块屏幕上的窗口占比都须超过 " +
+                std::to_wstring(percent) + L"%。" : action + L"时跳过占比检查。");
+            save(*state);
+        }
+        return 0;
     }
     case kTray:
         if (lParam == WM_LBUTTONDBLCLK) SendMessageW(hwnd, WM_COMMAND, kShow, 0);
@@ -1099,7 +1185,10 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             state->recentWindow = 0;
             state->recentIdentity = 0;
         }
-        if (event != fusion::WindowEvent::Changed) {
+        const bool observeForeground = state->controller.verticalFullscreen ||
+            (state->controller.automatic && state->controller.minimumMaximizeShare > 0);
+        if (event != fusion::WindowEvent::Changed || state->controller.tracksFullscreen(id) ||
+            (observeForeground && reinterpret_cast<HWND>(id) == GetForegroundWindow())) {
             state->pendingEvents.erase(id);
             state->controller.event(id, event, GetTickCount64());
         } else if (state->pendingEvents.size() < 1024) state->pendingEvents.insert(id);
@@ -1117,18 +1206,21 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             const auto events = std::exchange(state->pendingEvents, {});
             state->coalescedEvents += events.size();
             for (const auto id : events) state->controller.event(id, fusion::WindowEvent::Changed, now);
-            const bool checkFullscreenFocus = std::exchange(state->foregroundPending, false) || state->controller.pending();
+            const auto foreground = GetForegroundWindow();
+            const auto foregroundId = reinterpret_cast<fusion::WindowId>(state->backend.fullscreenInteractionWindow(foreground));
+            const bool checkFullscreenFocus = std::exchange(state->foregroundPending, false) ||
+                state->controller.pending() || events.contains(foregroundId) ||
+                events.contains(reinterpret_cast<fusion::WindowId>(foreground));
             state->controller.tick(now);
             if (checkFullscreenFocus && !state->exiting) {
-                state->controller.fullscreenForegroundChanged(
-                    reinterpret_cast<fusion::WindowId>(GetForegroundWindow()), now);
+                state->controller.fullscreenForegroundChanged(foregroundId, now, state->backend.foregroundBounds(foreground));
             }
             if ((!state->controller.pending() && state->pendingEvents.empty() && !state->foregroundPending) ||
                 (state->exiting && now >= state->exitDeadline)) {
                 KillTimer(hwnd, kMotionTimer);
-                state->motionScheduled = false;
+                state->motionInterval = 0;
                 if (state->exiting) DestroyWindow(hwnd);
-            }
+            } else scheduleMotion(*state);
         }
         break;
     case WM_THEMECHANGED: case WM_SYSCOLORCHANGE:
@@ -1168,7 +1260,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
     case WM_GETMINMAXINFO: {
         const auto currentDpi = GetDpiForWindow(hwnd);
         const auto dpi = currentDpi ? currentDpi : state->dpi;
-        RECT minimum{0, 0, MulDiv(810, dpi, 96), MulDiv(690, dpi, 96)};
+        RECT minimum{0, 0, MulDiv(810, dpi, 96), MulDiv(724, dpi, 96)};
         AdjustWindowRectExForDpi(&minimum, WS_OVERLAPPEDWINDOW, FALSE, WS_EX_CONTROLPARENT, dpi);
         reinterpret_cast<MINMAXINFO*>(lParam)->ptMinTrackSize = {minimum.right - minimum.left, minimum.bottom - minimum.top};
         break;
@@ -1179,11 +1271,18 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             return TRUE;
         }
         break;
+    case WM_NOTIFY:
+        if (const auto* info = reinterpret_cast<const NMHDR*>(lParam);
+            info && isShareSlider(static_cast<int>(info->idFrom)) && info->code == NM_CUSTOMDRAW)
+            return drawShareSlider(*state, *reinterpret_cast<const NMCUSTOMDRAW*>(lParam));
+        break;
     case WM_CTLCOLORSTATIC: {
         const auto dc = reinterpret_cast<HDC>(wParam);
+        const auto background = isShareSlider(GetDlgCtrlID(reinterpret_cast<HWND>(lParam)))
+            ? state->colors.panel : state->colors.canvas;
         SetTextColor(dc, state->colors.muted);
-        SetBkColor(dc, state->colors.canvas);
-        SetDCBrushColor(dc, state->colors.canvas);
+        SetBkColor(dc, background);
+        SetDCBrushColor(dc, background);
         return reinterpret_cast<INT_PTR>(GetStockObject(DC_BRUSH));
     }
     case WM_ERASEBKGND: return 1;
@@ -1241,6 +1340,8 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
 } // namespace
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int show) {
+    const INITCOMMONCONTROLSEX controls{sizeof(controls), ICC_BAR_CLASSES};
+    if (!InitCommonControlsEx(&controls)) return 1;
     AppState state;
     const std::wstring_view arguments(commandLine);
     state.previewDark = arguments == L"--ui-preview-dark";
@@ -1265,7 +1366,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int show) 
     WNDCLASSW wc{}; wc.hInstance = instance; wc.lpfnWndProc = wndProc; wc.lpszClassName = state.preview ? L"MonitorFusionPreviewWindow" : L"MonitorFusionMainWindow"; wc.hCursor = LoadCursorW(nullptr, IDC_ARROW); wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1); RegisterClassW(&wc);
     const UINT dpi = GetDpiForSystem();
     HWND hwnd = CreateWindowExW(WS_EX_CONTROLPARENT, wc.lpszClassName, state.preview ? L"MonitorFusion · 界面预览" : L"MonitorFusion", WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
-        CW_USEDEFAULT, CW_USEDEFAULT, MulDiv(1040, dpi, 96), MulDiv(760, dpi, 96), nullptr, nullptr, instance, &state);
+        CW_USEDEFAULT, CW_USEDEFAULT, MulDiv(1040, dpi, 96), MulDiv(796, dpi, 96), nullptr, nullptr, instance, &state);
     if (!hwnd) return 1;
     if (std::wstring_view(commandLine) != L"--tray" || !state.tray) {
         ShowWindow(hwnd, show); UpdateWindow(hwnd);
@@ -1279,7 +1380,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int show) 
                     SetFocus(next);
                 continue;
             }
-            if (message.wParam == VK_RETURN && message.hwnd != hwnd && IsWindowEnabled(message.hwnd)) {
+            if (message.wParam == VK_RETURN && message.hwnd != hwnd &&
+                !isShareSlider(GetDlgCtrlID(message.hwnd)) && IsWindowEnabled(message.hwnd)) {
                 SendMessageW(message.hwnd, BM_CLICK, 0, 0);
                 continue;
             }

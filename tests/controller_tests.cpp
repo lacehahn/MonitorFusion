@@ -15,6 +15,7 @@ struct Fake : WindowPort {
     WindowScope lastResizeScope{WindowScope::CrossScreen};
     Rect lastResize{};
     bool presentingFullscreen{};
+    bool interactingWithFullscreen{};
     int captures{}, unmaxes{}, sizes{}, restores{}, forgotten{}, failures{};
     bool permitted{true}, available{true}, completed{}, minimized{}, rollback{};
     std::optional<WindowView> inspect(WindowId) override { return available ? std::optional(view) : std::nullopt; }
@@ -24,8 +25,10 @@ struct Fake : WindowPort {
         if (id != foregroundWindow || (nativeFullscreenBounds && window.visible != *nativeFullscreenBounds)) return {};
         return fullscreenArea;
     }
+    bool isForegroundWindow(WindowId id) override { return id == foregroundWindow; }
+    bool fullscreenPointerInteraction(WindowId, Rect) override { return interactingWithFullscreen; }
     int preservedPlacements{}, resumedPlacements{};
-    bool capture(WindowId, bool preservePrevious) override {
+    bool capture(WindowId, bool preservePrevious, WindowScope) override {
         ++captures;
         if (preservePrevious) ++preservedPlacements;
         return true;
@@ -52,7 +55,206 @@ void expect(bool pass, const char* message) {
     if (!pass) { std::cerr << message << '\n'; std::exit(1); }
 }
 
+void fullscreenShareTests() {
+    constexpr Rect fused{0, -700, 800, 300}, native{0, 0, 800, 320};
+    Fake browser;
+    browser.view = {1, normal, false, false, false};
+    browser.area = WindowTarget{fused, 1};
+    browser.fullscreenArea = WindowTarget{fused, 1, WindowScope::Fullscreen, true, {},
+        std::make_shared<const std::vector<Rect>>(std::initializer_list<Rect>{{0, -700, 800, 0}, native})};
+    browser.nativeFullscreenBounds = native;
+    WindowController controller(browser);
+    controller.generation = 1;
+    controller.verticalFullscreen = true;
+    controller.minimumFullscreenShare = 30;
+    const auto change = [&](std::uint64_t now) { controller.event(1, WindowEvent::Changed, now); };
+    controller.fuse(1, 0);
+    browser.view.visible = fused;
+    change(10);
+    browser.view = {1, native, false, false, true};
+    change(20);
+    expect(browser.sizes == 1, "a share exactly at the threshold stays on one screen");
+    controller.minimumFullscreenShare = 25;
+    change(30);
+    expect(browser.sizes == 1, "a lower threshold does not take over an existing native fullscreen session");
+    browser.view = {1, fused, false, false, false};
+    change(40);
+    browser.view = {1, native, false, false, true};
+    change(50);
+    expect(browser.sizes == 2 && browser.lastResize == fused,
+           "a share strictly above the threshold spans after the next fullscreen entry");
+    browser.view.visible = fused;
+    change(60);
+    controller.minimumFullscreenShare = 50;
+    browser.view.visible = native;
+    change(70);
+    controller.tick(94);
+    expect(browser.sizes == 3, "a threshold change does not cancel an already accepted fullscreen session");
+    browser.view = {1, fused, false, false, false};
+    change(100);
+    controller.tick(250);
+    browser.view = {1, native, false, false, true};
+    change(260);
+    expect(browser.sizes == 3, "the maximum threshold rejects a new fullscreen entry");
+    browser.view = {1, fused, false, false, false};
+    change(270);
+    controller.minimumFullscreenShare = 0;
+    browser.fullscreenArea->monitorBounds.reset();
+    browser.view = {1, native, false, false, true};
+    change(280);
+    expect(browser.sizes == 4, "zero skips the share check for a window already fused");
+}
+
+void ordinaryFullscreenShareTests() {
+    constexpr Rect normalAcross{200, -200, 600, 200}, native{0, 0, 800, 600};
+    constexpr Rect upper{0, -600, 800, 0}, fused{0, -600, 800, 560}, full{0, -600, 800, 600};
+    Fake browser;
+    browser.fullscreenArea = WindowTarget{fused, 1, WindowScope::Fullscreen, true, full,
+        std::make_shared<const std::vector<Rect>>(std::initializer_list<Rect>{upper, native})};
+    browser.nativeFullscreenBounds = native;
+    WindowController controller(browser);
+    controller.generation = 1;
+    controller.verticalFullscreen = true;
+    controller.minimumFullscreenShare = 10;
+    const auto change = [&](std::uint64_t now) { controller.event(1, WindowEvent::Changed, now); };
+    browser.view = {1, native, false, false, true};
+    change(0);
+    expect(browser.sizes == 0, "an already fullscreen window has no observed normal position");
+    browser.view = {1, {200, -40, 600, 360}, false, false, false};
+    controller.event(1, WindowEvent::MoveEnd, 10);
+    browser.view = {1, native, false, false, true};
+    change(20);
+    expect(browser.sizes == 0, "a normal window with exactly ten percent above the seam stays on one monitor");
+    browser.view = {1, normalAcross, false, false, false};
+    controller.event(1, WindowEvent::MoveEnd, 30);
+    browser.view = {1, native, false, false, true};
+    change(40);
+    expect(browser.sizes == 1 && browser.captures == 1 && browser.preservedPlacements == 0 &&
+           browser.unmaxes == 0 && browser.lastResize == full,
+           "a 50/50 non-maximized window enters cross-screen fullscreen at ten percent");
+    browser.view.visible = full;
+    change(50);
+    browser.view = {1, normalAcross, false, false, false};
+    change(60);
+    controller.tick(210);
+    expect(!controller.manages(1) && !browser.presentingFullscreen && browser.restores == 0 &&
+           browser.view.visible == normalAcross, "native exit leaves the original unmaximized window in place");
+
+    controller.minimumFullscreenShare = 0;
+    browser.view = {1, normal, false, false, false};
+    change(220);
+    browser.view = {1, native, false, false, true};
+    change(230);
+    expect(browser.sizes == 2 && browser.lastResize == full,
+           "zero accepts a fresh fullscreen transition inside a vertical group without checking overlap");
+}
+
+void automaticMaximizeShareTests() {
+    constexpr Rect upper{0, -600, 800, 0}, lower{0, 0, 800, 600}, group{0, -600, 800, 600};
+    Fake app;
+    app.area = WindowTarget{group, 1, WindowScope::CrossScreen, true, {},
+        std::make_shared<const std::vector<Rect>>(std::initializer_list<Rect>{upper, lower})};
+    WindowController controller(app);
+    controller.generation = 1;
+    controller.automatic = true;
+    controller.minimumMaximizeShare = 10;
+    app.view = {1, {200, -40, 600, 360}, false, false, false};
+    controller.event(1, WindowEvent::MoveEnd, 10);
+    app.view = {1, lower, true, false, false};
+    controller.event(1, WindowEvent::Changed, 20);
+    expect(!controller.manages(1) && app.unmaxes == 0,
+           "an ordinary window with exactly ten percent on one display stays maximized on one display");
+    app.view = {1, {200, -200, 600, 200}, false, false, false};
+    controller.event(1, WindowEvent::MoveEnd, 30);
+    app.view = {1, lower, true, false, false};
+    controller.event(1, WindowEvent::Changed, 40);
+    expect(controller.managesCrossScreen(1) && app.unmaxes == 1,
+           "automatic maximize uses the old 50/50 window rectangle instead of the new native maximized rectangle");
+    controller.event(1, WindowEvent::Destroyed, 50);
+    app.view = {2, normal, false, false, false};
+    controller.fuse(1, 60);
+    expect(app.sizes == 1 && app.lastResize == group, "manual fusion ignores the automatic threshold");
+
+    controller.event(1, WindowEvent::Destroyed, 70);
+    controller.minimumMaximizeShare = 0;
+    app.view = {3, lower, true, false, false};
+    controller.event(1, WindowEvent::Changed, 80);
+    expect(controller.managesCrossScreen(1) && app.unmaxes == 2, "zero continues to allow automatic maximize from a single monitor");
+}
+
+void fullscreenInteractionTests() {
+    constexpr Rect native{0, 0, 800, 600}, fused{0, -600, 800, 600}, fullscreen{0, -600, 800, 624};
+    Fake browser;
+    browser.view = {1, normal, false, false, false};
+    browser.area = WindowTarget{fused, 1};
+    browser.fullscreenArea = WindowTarget{fused, 1, WindowScope::Fullscreen, true, fullscreen};
+    browser.nativeFullscreenBounds = native;
+    WindowController controller(browser);
+    controller.generation = 1;
+    controller.verticalFullscreen = true;
+    const auto change = [&](std::uint64_t now) { controller.event(1, WindowEvent::Changed, now); };
+    controller.fuse(1, 0);
+    browser.view.visible = fused;
+    change(10);
+    browser.view = {1, native, false, false, true};
+    change(20);
+    browser.view.visible = fullscreen;
+    change(30);
+
+    controller.fullscreenForegroundChanged(1, 31, Rect{20, 100, 600, 180});
+    expect(browser.sizes == 2 && browser.presentingFullscreen, "the fullscreen player's own controls do not yield its area");
+    for (unsigned reset = 0; reset < 3; ++reset) {
+        const auto start = 60 + reset * 250;
+        browser.view.visible = native;
+        browser.interactingWithFullscreen = (reset == 0);
+        change(start);
+        expect(controller.tracksFullscreen(1), "one-monitor fallback is tracked for this window");
+        if (browser.interactingWithFullscreen) {
+            expect(browser.sizes == 3 && !controller.fastFullscreenCheck(),
+                   "restore Chrome's bounds before the pending mouse release");
+        } else {
+            expect(controller.fastFullscreenCheck(), "exact native fallback requests fast observation");
+            controller.tick(start + 23);
+            expect(browser.sizes == 2 + reset, "observe the browser briefly before changing geometry");
+            controller.tick(start + 24);
+        }
+        expect(!controller.fastFullscreenCheck() && browser.sizes == 3 + reset &&
+               browser.lastResizeScope == WindowScope::Fullscreen &&
+               browser.lastResize == fullscreen && browser.preservedPlacements == 1,
+               "reapply fullscreen after the player falls back to one monitor");
+        browser.view.visible = fullscreen;
+        change(start + 180);
+    }
+    browser.view.visible = native;
+    change(810);
+    controller.tick(834);
+    expect(browser.sizes == 5 && !browser.presentingFullscreen, "repeated native resets cannot cause an endless resize loop");
+
+    browser.view = {1, fused, false, false, false};
+    change(1000);
+    browser.view = {1, native, false, false, true};
+    change(1010);
+    browser.view.visible = fullscreen;
+    change(1020);
+    browser.view = {1, native, false, false, true};
+    change(1030);
+    browser.view = {1, fused, false, false, false};
+    change(1040);
+    controller.tick(1054);
+    expect(!controller.fastFullscreenCheck() && controller.pending() && browser.sizes == 6,
+           "observing the native exit cancels fast recovery and preserves the normal exit settle time");
+    browser.view = {1, native, false, false, true};
+    change(1060);
+    controller.tick(1200);
+    change(1210);
+    expect(browser.sizes == 6 && !browser.presentingFullscreen,
+           "after the native style exits, a trailing one-monitor state cannot re-enter fullscreen");
+}
+
 int main() {
+    fullscreenShareTests();
+    ordinaryFullscreenShareTests();
+    automaticMaximizeShareTests();
     Fake fake;
     WindowController controller(fake);
     controller.generation = 1;
@@ -136,7 +338,7 @@ int main() {
     local.view.borderless = true;
     local.view.visible = {0, 0, 400, 640};
     single.event(1, WindowEvent::Changed, 55);
-    expect(local.sizes == 1 && local.preservedPlacements == 0, "single-screen fill does not qualify as prior fusion");
+    expect(local.sizes == 1 && local.preservedPlacements == 0, "fullscreen capture needs an observed foreground window");
     local.view.borderless = false;
     local.view.visible = screen;
     single.fuse(1, 60);
@@ -162,6 +364,7 @@ int main() {
     fullscreen.generation = 1;
     fullscreen.automatic = true;
     fullscreen.verticalFullscreen = true;
+    fullscreen.minimumFullscreenShare = 10;
     fullscreen.event(1, WindowEvent::Changed, 0);
     direct.view = {1, nativeFullscreen, false, false, true};
     fullscreen.event(1, WindowEvent::Changed, 10);
@@ -217,13 +420,16 @@ int main() {
     playing.view.visible = groupWithTaskbarStrip;
     playerChanged(50);
     expect(playing.presentingFullscreen, "verified fullscreen is presented above the taskbar");
-    player.fullscreenForegroundChanged(2, 51);
+    player.fullscreenForegroundChanged(2, 51, Rect{-800, -600, 0, 0});
+    expect(playing.sizes == 2 && playing.presentingFullscreen,
+           "a foreground window on another monitor does not expose the fullscreen taskbar");
+    player.fullscreenForegroundChanged(2, 51, Rect{-800, -600, 1, 0});
     expect(playing.lastResize == portraitGroup && !playing.presentingFullscreen,
-           "background fullscreen yields the taskbar area");
+           "fullscreen yields the taskbar area to a foreground window overlapping the group");
     playing.view.visible = portraitGroup;
     playerChanged(52);
-    player.fullscreenForegroundChanged(1, 53);
-    expect(playing.lastResize == groupWithTaskbarStrip, "returning to the fullscreen window fills the taskbar area again");
+    player.fullscreenForegroundChanged(2, 53, Rect{-800, -600, 0, 0});
+    expect(playing.lastResize == groupWithTaskbarStrip, "moving foreground focus outside the group fills it again");
     playing.view.visible = groupWithTaskbarStrip;
     playerChanged(54);
     expect(playing.presentingFullscreen, "returning foreground fullscreen is presented after verification");
@@ -274,4 +480,5 @@ int main() {
     playerChanged(1930);
     player.restore(1, 1940);
     expect(playing.restores == 3, "restore still works after returning to the ordinary window");
+    fullscreenInteractionTests();
 }
